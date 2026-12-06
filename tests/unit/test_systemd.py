@@ -55,7 +55,6 @@ class TestRenderUnitFiles:
             "okd1-console.service",
         ]
         assert not stale_nfs.exists()
-        assert (state_dir / "kubelet").is_dir()
         assert (state_dir / "cni").is_dir()
         assert (state_dir / "node-password").is_dir()
         assert (state_dir / "dex" / "data").is_dir()
@@ -125,7 +124,9 @@ class TestRenderUnitFiles:
         assert "--tmpfs /run" in k3s_text
         assert "--tmpfs /var/run" in k3s_text
         assert "-v /lib/modules:/lib/modules:ro" in k3s_text
-        assert "/kubelet:/var/lib/kubelet:rshared" in k3s_text
+        assert "-v okd1-kubelet:/var/lib/kubelet:rshared,suid,dev,exec" in k3s_text
+        assert "-v okd1-containerd:/var/lib/rancher/k3s/agent/containerd:suid,dev,exec" in k3s_text
+        assert "-v okd1-local-path:/var/lib/rancher/k3s/storage:suid,dev,exec" in k3s_text
         assert "/cni:/var/lib/cni" in k3s_text
         assert "/node-password:/etc/rancher/node" in k3s_text
         assert "--add-host=okd.example.com:127.0.0.1" in k3s_text
@@ -196,6 +197,8 @@ class TestRenderUnitFiles:
         assert "--entrypoint /usr/bin/ganesha.nfsd" in nfs_text
         assert "--cap-add=DAC_READ_SEARCH" in nfs_text
         assert "--cap-add=SYS_RESOURCE" in nfs_text
+        assert "podman volume exists okd1-nfs-data || podman volume create okd1-nfs-data" in nfs_text
+        assert "-v okd1-nfs-data:/export:z" in nfs_text
         assert "/ganesha/ganesha.conf:/etc/ganesha/ganesha.conf:ro,z" in nfs_text
         assert "--pull=missing" in nfs_text
         assert "--pull=always" not in nfs_text
@@ -228,11 +231,63 @@ class TestRenderUnitFiles:
         assert "--security-opt label=disable" in agent_text
         assert "--mount type=bind,src=/sys/fs/cgroup,dst=/sys/fs/cgroup,bind-propagation=rshared" in agent_text
         assert "mount --make-rshared" in agent_text
-        assert "/kubelet:/var/lib/kubelet:rshared" in agent_text
+        assert "-v okd2-kubelet:/var/lib/kubelet:rshared,suid,dev,exec" in agent_text
+        assert "-v okd2-containerd:/var/lib/rancher/k3s/agent/containerd:suid,dev,exec" in agent_text
+        assert "-v okd2-local-path:/var/lib/rancher/k3s/storage:suid,dev,exec" in agent_text
         assert "/node-password:/etc/rancher/node" in agent_text
         assert ":Z" not in agent_text
         assert "--pull=missing" in agent_text
         assert "--pull=always" not in agent_text
+
+    def test_podman_volume_helpers(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        assert systemd.podman_volume_names("okd1") == [
+            "okd1-containerd",
+            "okd1-kubelet",
+            "okd1-local-path",
+            "okd1-nfs-data",
+        ]
+        with pytest.raises(ValueError):
+            systemd.podman_volume_names(" ")
+
+        created: list[str] = []
+
+        def fake_run(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+            if cmd[:3] == ["podman", "volume", "exists"]:
+                # containerd already exists, others need creation
+                return subprocess.CompletedProcess(cmd, 0 if cmd[3] == "okd1-containerd" else 1, "", "")
+            if cmd[:3] == ["podman", "volume", "create"]:
+                created.append(cmd[3])
+                return subprocess.CompletedProcess(cmd, 0, cmd[3] + "\n", "")
+            if cmd[:3] == ["podman", "volume", "inspect"]:
+                if cmd[-1] == "okd1-kubelet":
+                    return subprocess.CompletedProcess(
+                        cmd, 0, "/var/lib/containers/storage/volumes/okd1-kubelet/_data\n", ""
+                    )
+                return subprocess.CompletedProcess(cmd, 1, "", "no such volume")
+            raise AssertionError(f"Unexpected cmd: {cmd}")
+
+        monkeypatch.setattr(subprocess, "run", fake_run)
+        ensured = systemd.ensure_podman_volumes("okd1")
+        assert ensured == [
+            "okd1-containerd",
+            "okd1-kubelet",
+            "okd1-local-path",
+            "okd1-nfs-data",
+        ]
+        assert created == ["okd1-kubelet", "okd1-local-path", "okd1-nfs-data"]
+        assert systemd.get_podman_volume_mountpoint("okd1-kubelet") == Path(
+            "/var/lib/containers/storage/volumes/okd1-kubelet/_data"
+        )
+        assert systemd.get_podman_volume_mountpoint("missing-vol") is None
+        assert systemd.get_podman_volume_mountpoint("  ") is None
+
+        # Graceful best-effort when podman is unavailable
+        def fake_missing(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+            raise FileNotFoundError("podman")
+
+        monkeypatch.setattr(subprocess, "run", fake_missing)
+        assert systemd.ensure_podman_volumes("okd1") == []
+        assert systemd.get_podman_volume_mountpoint("okd1-kubelet") is None
 
     def test_combined_ca_bundle_merges_system_and_traefik(
         self,

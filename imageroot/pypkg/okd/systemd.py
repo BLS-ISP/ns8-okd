@@ -16,11 +16,74 @@ from okd.k8s import wait_for_api_ready
 _SYSTEMD_TEMPLATES_DIR = Path(__file__).resolve().parents[2] / "templates" / "systemd"
 _NONROOT_UID = 1001
 _NONROOT_GID = 1001
+PODMAN_VOLUME_SUFFIXES: tuple[str, ...] = (
+    "containerd",
+    "kubelet",
+    "local-path",
+    "nfs-data",
+)
 _SYSTEM_CA_PATHS: tuple[Path, ...] = (
     Path("/etc/pki/tls/certs/ca-bundle.crt"),
     Path("/etc/ssl/certs/ca-certificates.crt"),
     Path("/etc/ssl/cert.pem"),
 )
+
+
+def podman_volume_names(module_id: str) -> list[str]:
+    """Return the rootfull NS8 Podman volume names owned by ``module_id``."""
+    mid = module_id.strip()
+    if not mid:
+        raise ValueError("module_id must not be empty")
+    return [f"{mid}-{suffix}" for suffix in PODMAN_VOLUME_SUFFIXES]
+
+
+def ensure_podman_volumes(module_id: str) -> list[str]:
+    """Ensure all named Podman volumes for ``module_id`` exist (best-effort)."""
+    ensured: list[str] = []
+    for vol_name in podman_volume_names(module_id):
+        try:
+            check = subprocess.run(
+                ["podman", "volume", "exists", vol_name],
+                capture_output=True,
+                text=True,
+                timeout=15,
+                check=False,
+            )
+            if check.returncode == 0:
+                ensured.append(vol_name)
+                continue
+            create = subprocess.run(
+                ["podman", "volume", "create", vol_name],
+                capture_output=True,
+                text=True,
+                timeout=15,
+                check=False,
+            )
+            if create.returncode == 0:
+                ensured.append(vol_name)
+        except (subprocess.SubprocessError, OSError):
+            return ensured
+    return ensured
+
+
+def get_podman_volume_mountpoint(volume_name: str) -> Path | None:
+    """Return the host mountpoint path for a Podman volume, or ``None`` if unavailable."""
+    vol = volume_name.strip()
+    if not vol:
+        return None
+    try:
+        proc = subprocess.run(
+            ["podman", "volume", "inspect", "-f", "{{.Mountpoint}}", vol],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+        if proc.returncode == 0 and proc.stdout.strip():
+            return Path(proc.stdout.strip())
+    except (subprocess.SubprocessError, OSError):
+        pass
+    return None
 
 
 def _is_truthy(value: str | bool | None) -> bool:
@@ -196,8 +259,7 @@ def render_unit_files(
     target_dir = Path(systemd_dir)
     target_dir.mkdir(parents=True, exist_ok=True)
 
-    # Ensure host bind-mount dirs exist for k3s kubelet, CNI, & node password persistence
-    (state_path / "kubelet").mkdir(parents=True, exist_ok=True)
+    # Ensure host bind-mount dirs exist for k3s CNI & node password persistence
     (state_path / "cni").mkdir(parents=True, exist_ok=True)
     (state_path / "node-password").mkdir(parents=True, exist_ok=True)
 
@@ -244,6 +306,9 @@ def render_unit_files(
         k3s_ca_mount, console_ca_mount, console_ca_flag = _prepare_oidc_ca(
             state_path, oidc_ca_source
         )
+        # Re-chown all console files so extract-image's chown -cR never locks out UID 1001
+        for child in console_dir.iterdir():
+            _chown_safe(child)
 
     mapping: dict[str, str] = {
         "MODULE_ID": mid,

@@ -12,7 +12,7 @@ EnvironmentFile=${STATE_DIR}/environment
 EnvironmentFile=-${STATE_DIR}/secrets.env
 ExecStartPre=/bin/rm -f %t/${MODULE_ID}-k3s.pid %t/${MODULE_ID}-k3s.ctr-id
 ExecStartPre=-/usr/bin/podman rm -f --ignore ${MODULE_ID}-k3s
-ExecStartPre=/bin/bash -c 'mkdir -p ${STATE_DIR}/kubelet ${STATE_DIR}/cni ${STATE_DIR}/node-password; findmnt -n ${STATE_DIR}/kubelet >/dev/null 2>&1 || mount --bind ${STATE_DIR}/kubelet ${STATE_DIR}/kubelet; mount --make-rshared ${STATE_DIR}/kubelet'
+ExecStartPre=/bin/bash -c 'mkdir -p ${STATE_DIR}/cni ${STATE_DIR}/node-password; for v in ${MODULE_ID}-containerd ${MODULE_ID}-kubelet ${MODULE_ID}-local-path; do podman volume exists "$v" || podman volume create "$v" >/dev/null; done; KMP=$(podman volume inspect -f "{{.Mountpoint}}" ${MODULE_ID}-kubelet); findmnt -n "$KMP" >/dev/null 2>&1 || mount --bind "$KMP" "$KMP"; mount --make-rshared "$KMP"'
 ExecStart=/usr/bin/podman run \
     --conmon-pidfile %t/${MODULE_ID}-k3s.pid \
     --cidfile %t/${MODULE_ID}-k3s.ctr-id \
@@ -29,10 +29,12 @@ ExecStart=/usr/bin/podman run \
     --tmpfs /var/run \
     --mount type=bind,src=/sys/fs/cgroup,dst=/sys/fs/cgroup,bind-propagation=rshared \
     -v /lib/modules:/lib/modules:ro \
-    -v ${STATE_DIR}/kubelet:/var/lib/kubelet:rshared \
+    -v ${MODULE_ID}-kubelet:/var/lib/kubelet:rshared,suid,dev,exec \
     -v ${STATE_DIR}/cni:/var/lib/cni \
     -v ${STATE_DIR}/node-password:/etc/rancher/node \
     -v ${STATE_DIR}/k3s:/var/lib/rancher/k3s \
+    -v ${MODULE_ID}-containerd:/var/lib/rancher/k3s/agent/containerd:suid,dev,exec \
+    -v ${MODULE_ID}-local-path:/var/lib/rancher/k3s/storage:suid,dev,exec \
     -v ${STATE_DIR}/k3s/agent-config.yaml:/etc/rancher/k3s/agent-config.yaml:ro \
     ${K3S_IMAGE} \
     agent --config=/etc/rancher/k3s/agent-config.yaml

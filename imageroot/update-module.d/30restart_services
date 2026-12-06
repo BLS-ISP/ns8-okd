@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -21,6 +22,8 @@ from okd.config import (  # noqa: E402
 from okd.k8s import reconcile_failed_bootstrap_workloads  # noqa: E402
 from okd.systemd import (  # noqa: E402
     enable_and_restart_services,
+    ensure_podman_volumes,
+    get_podman_volume_mountpoint,
     render_unit_files,
 )
 
@@ -111,6 +114,129 @@ def _ensure_k3s_firewalld_trust() -> None:
         _run_fwcmd("--reload")
 
 
+def _dir_has_entries(path: Path) -> bool:
+    if not path.is_dir():
+        return False
+    try:
+        return any(path.iterdir())
+    except OSError:
+        return False
+
+
+def _is_mountpoint(path: Path) -> bool:
+    if not path.exists():
+        return False
+    try:
+        res = subprocess.run(
+            ["mountpoint", "-q", str(path)],
+            check=False,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        return res.returncode == 0
+    except OSError:
+        return False
+
+
+def _copy_dir_preserving_metadata(src: Path, dst: Path) -> None:
+    try:
+        res = subprocess.run(
+            ["cp", "-a", f"{src}/.", f"{dst}/"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if res.returncode == 0:
+            return
+    except OSError:
+        pass
+    shutil.copytree(src, dst, symlinks=True, dirs_exist_ok=True)
+
+
+def _migrate_legacy_state_dirs(module_id: str, state_dir: Path) -> None:
+    """One-time idempotent migration from pre-1.0.8 state dirs to named Podman volumes."""
+    # 1. Preserve existing persistent volume data (local-path, k3s/storage & nfs-data)
+    #    into their new named Podman volumes when the target volume is still empty.
+    for rel_dir, vol_name in (
+        ("local-path", f"{module_id}-local-path"),
+        ("k3s/storage", f"{module_id}-local-path"),
+        ("nfs-data", f"{module_id}-nfs-data"),
+    ):
+        legacy_dir = state_dir / rel_dir
+        if not _dir_has_entries(legacy_dir):
+            continue
+        vol_mp = get_podman_volume_mountpoint(vol_name)
+        if vol_mp is not None and vol_mp.is_dir() and not _dir_has_entries(vol_mp):
+            print(
+                f"Migrating legacy {legacy_dir} -> Podman volume {vol_name} ({vol_mp})",
+                file=sys.stderr,
+            )
+            _copy_dir_preserving_metadata(legacy_dir, vol_mp)
+
+    # 2. Clean pre-1.0.8 containerd snapshots & kubelet mountpoint inside state/
+    #    (which were affected by NS8 extract-image chown -cR) so k3s boots cleanly
+    #    on its isolated Podman volumes.
+    legacy_containerd = state_dir / "k3s" / "agent" / "containerd"
+    legacy_kubelet = state_dir / "kubelet"
+    needs_k3s_cleanup = _dir_has_entries(legacy_containerd) or _is_mountpoint(legacy_kubelet)
+    if not needs_k3s_cleanup:
+        return
+
+    print(
+        f"Migrating pre-1.0.8 k3s containerd/kubelet state for {module_id} to Podman volumes",
+        file=sys.stderr,
+    )
+    try:
+        subprocess.run(
+            ["systemctl", "stop", f"{module_id}-k3s.service"],
+            check=False,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+    except OSError:
+        pass
+    try:
+        subprocess.run(
+            ["podman", "rm", "-f", "--ignore", f"{module_id}-k3s"],
+            check=False,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+    except OSError:
+        pass
+
+    if _is_mountpoint(legacy_kubelet):
+        try:
+            res = subprocess.run(
+                ["umount", "-R", "-l", str(legacy_kubelet)],
+                check=False,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            if res.returncode != 0:
+                subprocess.run(
+                    ["umount", "-l", str(legacy_kubelet)],
+                    check=False,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                )
+        except OSError:
+            pass
+
+    if legacy_containerd.exists():
+        shutil.rmtree(legacy_containerd, ignore_errors=True)
+        legacy_containerd.mkdir(parents=True, exist_ok=True)
+
+    # Only clear legacy kubelet contents after verifying it is no longer mounted!
+    if legacy_kubelet.exists() and not _is_mountpoint(legacy_kubelet):
+        shutil.rmtree(legacy_kubelet, ignore_errors=True)
+        legacy_kubelet.mkdir(parents=True, exist_ok=True)
+
+
 def main() -> None:
     module_id = os.environ.get("MODULE_ID", "").strip()
     if not module_id:
@@ -121,6 +247,9 @@ def main() -> None:
     # Always migrate legacy v1.0.0 secrets out of state/environment & Redis
     # before checking configured status so unconfigured upgrades are clean too.
     _migrate_legacy_secrets(state_dir)
+
+    # Ensure rootfull named Podman volumes exist outside AGENT_INSTALL_DIR
+    ensure_podman_volumes(module_id)
 
     # Merge state/environment, state/agent.env, process environment (fresh
     # *_IMAGE vars), and secrets.env.
@@ -136,6 +265,9 @@ def main() -> None:
 
     role = merged_env.get("OKD_ROLE", "server").strip().lower()
     nfs_enabled = merged_env.get("OKD_NFS_ENABLED", "false").strip().lower() == "true"
+
+    # Migrate legacy pre-1.0.8 local-path/nfs-data/containerd/kubelet directories
+    _migrate_legacy_state_dirs(module_id, state_dir)
 
     # Ensure firewalld trusts k3s pod/service CIDRs BEFORE restarting k3s
     _ensure_k3s_firewalld_trust()

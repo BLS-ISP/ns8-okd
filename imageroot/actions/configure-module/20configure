@@ -33,6 +33,7 @@ from okd.config import (  # noqa: E402
     write_text_atomic,
     write_yaml_atomic,
 )
+from okd.systemd import ensure_podman_volumes  # noqa: E402
 
 
 def _decode_redis(value: bytes | str | None) -> str:
@@ -469,6 +470,7 @@ def main() -> None:
     module_id = os.environ["MODULE_ID"]
     node_id = os.environ.get("NODE_ID", "1")
     state_dir = get_state_dir(module_id)
+    ensure_podman_volumes(module_id)
     wg_ip = _detect_wg_ip(node_id)
 
     role = str(request.get("role") or os.environ.get("OKD_ROLE", "server")).strip().lower()

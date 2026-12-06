@@ -227,9 +227,15 @@ jobs:
               sudo kill "${PROXY_PID}" >/dev/null 2>&1 || true
             fi
             sudo podman rm -f --ignore okd1-console okd1-dex okd1-k3s >/dev/null 2>&1 || true
-            if mountpoint -q "${SMOKE_ROOT}/state/kubelet" 2>/dev/null; then
-              sudo umount -l "${SMOKE_ROOT}/state/kubelet" || true
+            local kmp
+            kmp="$(sudo podman volume inspect -f '{{.Mountpoint}}' okd1-kubelet 2>/dev/null || true)"
+            if [[ -n "${kmp}" ]] && mountpoint -q "${kmp}" 2>/dev/null; then
+              sudo umount -R -l "${kmp}" 2>/dev/null || sudo umount -l "${kmp}" || true
             fi
+            if mountpoint -q "${SMOKE_ROOT}/state/kubelet" 2>/dev/null; then
+              sudo umount -R -l "${SMOKE_ROOT}/state/kubelet" 2>/dev/null || sudo umount -l "${SMOKE_ROOT}/state/kubelet" || true
+            fi
+            sudo podman volume rm -f okd1-containerd okd1-kubelet okd1-local-path okd1-nfs-data >/dev/null 2>&1 || true
             sudo rm -rf "${SMOKE_ROOT}" || true
           }
           trap cleanup_podman EXIT
@@ -578,7 +584,30 @@ jobs:
               capture_output=True, text=True,
           )
           assert insp.returncode == 0 and insp.stdout.strip() == "true", "okd1-console exited shortly after startup"
-          print("FULL-STACK ROOTFUL PODMAN SMOKE TEST PASSED (k3s + Dex + origin-console)!", flush=True)
+
+          # Verify k3s Podman volumes exist outside SMOKE_ROOT and survive NS8 extract-image chown -R 0:0
+          vol_mps = {}
+          for vol in ("okd1-containerd", "okd1-kubelet", "okd1-local-path"):
+              res = subprocess.run(
+                  ["/usr/bin/podman", "volume", "inspect", "-f", "{{.Mountpoint}}", vol],
+                  capture_output=True, text=True, check=True,
+              )
+              mp = pathlib.Path(res.stdout.strip())
+              assert mp.is_dir(), f"Missing volume mountpoint for {vol}: {mp}"
+              assert not str(mp.resolve()).startswith(str(root.resolve())), f"Volume {vol} unexpectedly inside {root}: {mp}"
+              vol_mps[vol] = mp
+          sentinel = vol_mps["okd1-containerd"] / ".ns8-chown-isolation-check"
+          sentinel.write_text("ok", encoding="utf-8")
+          os.chown(sentinel, 101, 82)
+          try:
+              subprocess.run(["chown", "-R", "0:0", str(root)], check=True)
+              st = os.stat(sentinel)
+              assert (st.st_uid, st.st_gid) == (101, 82), f"Volume ownership altered by state chown: {(st.st_uid, st.st_gid)}"
+              print("NS8 extract-image chown isolation verified for Podman volumes:", list(vol_mps.keys()), flush=True)
+          finally:
+              sentinel.unlink(missing_ok=True)
+
+          print("FULL-STACK ROOTFUL PODMAN SMOKE TEST PASSED (k3s + Dex + origin-console + Podman volumes)!", flush=True)
           PYEOF
 
       - name: Smoke-test real origin-console 4.17 static assets and CLI flags

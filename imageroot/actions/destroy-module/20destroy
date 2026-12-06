@@ -15,7 +15,11 @@ elif os.environ.get("AGENT_INSTALL_DIR"):
 import agent  # noqa: E402
 import agent.tasks  # noqa: E402
 from okd.config import get_state_dir  # noqa: E402
-from okd.systemd import stop_and_remove_services  # noqa: E402
+from okd.systemd import (  # noqa: E402
+    get_podman_volume_mountpoint,
+    podman_volume_names,
+    stop_and_remove_services,
+)
 from okd.traefik import (  # noqa: E402
     remove_apps_dynamic_config,
     route_instance_names,
@@ -54,28 +58,67 @@ def _remove_podman_containers(module_id: str) -> None:
         )
 
 
-def _unmount_kubelet_dir(module_id: str) -> None:
-    """Lazily unmount `${STATE_DIR}/kubelet` rshared bind mount before module removal."""
-    kubelet_dir = get_state_dir(module_id) / "kubelet"
-    if not kubelet_dir.exists():
+def _unmount_path_lazy(target: Path) -> None:
+    if not target.exists():
         return
     try:
         mp = subprocess.run(
-            ["mountpoint", "-q", str(kubelet_dir)],
+            ["mountpoint", "-q", str(target)],
             check=False,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
         if mp.returncode == 0:
+            res = subprocess.run(
+                ["umount", "-R", "-l", str(target)],
+                check=False,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            if res.returncode != 0:
+                subprocess.run(
+                    ["umount", "-l", str(target)],
+                    check=False,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                )
+    except OSError as exc:
+        print(f"Notice: could not unmount {target}: {exc}", file=sys.stderr)
+
+
+def _unmount_kubelet_dir(module_id: str) -> None:
+    """Lazily unmount both the Podman kubelet volume and legacy `${STATE_DIR}/kubelet`."""
+    candidates: list[Path] = []
+    vol_mp = get_podman_volume_mountpoint(f"{module_id}-kubelet")
+    if vol_mp is not None:
+        candidates.append(vol_mp)
+    candidates.append(get_state_dir(module_id) / "kubelet")
+
+    seen: set[str] = set()
+    for path in candidates:
+        key = str(path)
+        if key in seen:
+            continue
+        seen.add(key)
+        _unmount_path_lazy(path)
+
+
+def _remove_podman_volumes(module_id: str) -> None:
+    """Remove all named Podman volumes owned by ``module_id`` (best-effort)."""
+    try:
+        vols = podman_volume_names(module_id)
+        if vols:
             subprocess.run(
-                ["umount", "-l", str(kubelet_dir)],
+                ["podman", "volume", "rm", "-f", *vols],
                 check=False,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.PIPE,
                 text=True,
             )
     except OSError as exc:
-        print(f"Notice: could not unmount {kubelet_dir}: {exc}", file=sys.stderr)
+        print(f"Notice: could not remove Podman volumes for {module_id}: {exc}", file=sys.stderr)
 
 
 def _firewall_service_exists(service_name: str) -> bool:
@@ -233,6 +276,7 @@ def main() -> None:
     stop_and_remove_services(module_id=module_id)
     _remove_podman_containers(module_id)
     _unmount_kubelet_dir(module_id)
+    _remove_podman_volumes(module_id)
     _unbind_user_domains()
     _remove_k3s_firewalld_trust()
 

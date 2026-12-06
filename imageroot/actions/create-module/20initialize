@@ -21,6 +21,7 @@ from okd.config import (  # noqa: E402
     hash_password_bcrypt,
     write_secrets,
 )
+from okd.systemd import ensure_podman_volumes  # noqa: E402
 
 
 def _decode_redis(value: bytes | str | None) -> str:
@@ -119,6 +120,9 @@ def main() -> None:
         "backup",
     ):
         (state_dir / subdir).mkdir(parents=True, exist_ok=True)
+
+    # Ensure rootfull NS8 Podman volumes exist outside AGENT_INSTALL_DIR
+    ensure_podman_volumes(module_id)
 
     # Store secrets strictly on disk (mode 0600) — NEVER in agent.set_env / Redis
     write_secrets(

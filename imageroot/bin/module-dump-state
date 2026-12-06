@@ -63,6 +63,15 @@ def main() -> None:
     backup_dir.mkdir(parents=True, exist_ok=True)
     (state_dir / "node-password").mkdir(parents=True, exist_ok=True)
 
+    module_id = os.environ.get("MODULE_ID", "").strip()
+    if module_id:
+        try:
+            from okd.systemd import ensure_podman_volumes
+
+            ensure_podman_volumes(module_id)
+        except Exception:
+            pass
+
     # 1. Online SQLite backup of k3s embedded datastore
     _sqlite_online_backup(
         state_dir / "k3s" / "server" / "db" / "state.db",

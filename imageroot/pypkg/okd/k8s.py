@@ -398,7 +398,7 @@ def reconcile_failed_bootstrap_workloads(module_id: str) -> dict[str, list[str]]
     for pod in ks_pods:
         name = str((pod.get("metadata") or {}).get("name") or "")
         if name.startswith("metrics-server-") and (
-            _is_pod_crashing(pod) or _is_pod_unready_restarting(pod, min_restarts=2)
+            _is_pod_crashing(pod) or _is_pod_unready_restarting(pod, min_restarts=1)
         ):
             logs_proc = _run_kubectl_best_effort(
                 module_id, "-n", "kube-system", "logs", name, "--tail=30"

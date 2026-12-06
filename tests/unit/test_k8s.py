@@ -386,7 +386,7 @@ class TestReconcileFailedBootstrapWorkloads:
                         "metadata": {"name": "metrics-server-restarting"},
                         "status": {
                             "containerStatuses": [
-                                {"ready": False, "restartCount": 3, "state": {"running": {}}}
+                                {"ready": False, "restartCount": 1, "state": {"running": {}}}
                             ]
                         },
                     }

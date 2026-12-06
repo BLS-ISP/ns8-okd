@@ -11,6 +11,7 @@ EnvironmentFile=-${STATE_DIR}/agent.env
 EnvironmentFile=${STATE_DIR}/environment
 ExecStartPre=/bin/rm -f %t/${MODULE_ID}-nfs.pid %t/${MODULE_ID}-nfs.ctr-id
 ExecStartPre=-/usr/bin/podman rm -f --ignore ${MODULE_ID}-nfs
+ExecStartPre=/bin/bash -c 'podman volume exists ${MODULE_ID}-nfs-data || podman volume create ${MODULE_ID}-nfs-data >/dev/null'
 ExecStart=/usr/bin/podman run \
     --conmon-pidfile %t/${MODULE_ID}-nfs.pid \
     --cidfile %t/${MODULE_ID}-nfs.ctr-id \
@@ -23,7 +24,7 @@ ExecStart=/usr/bin/podman run \
     --cap-add=DAC_READ_SEARCH \
     --cap-add=SYS_RESOURCE \
     --entrypoint /usr/bin/ganesha.nfsd \
-    -v ${STATE_DIR}/nfs-data:/export:z \
+    -v ${MODULE_ID}-nfs-data:/export:z \
     -v ${STATE_DIR}/ganesha/ganesha.conf:/etc/ganesha/ganesha.conf:ro,z \
     ${NFS_GANESHA_IMAGE} \
     -F -L /dev/stdout -f /etc/ganesha/ganesha.conf
