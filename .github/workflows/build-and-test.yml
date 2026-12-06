@@ -534,7 +534,15 @@ jobs:
                   ["/usr/bin/podman", "inspect", "-f", "{{.State.Running}}", "okd1-console"],
                   capture_output=True, text=True,
               )
-              assert insp.returncode == 0 and insp.stdout.strip() == "true", f"okd1-console crashed/exited: {insp.stdout} {insp.stderr}"
+              if insp.returncode != 0 or insp.stdout.strip() != "true":
+                  clogs = subprocess.run(
+                      ["/usr/bin/podman", "logs", "--tail", "50", "okd1-console"],
+                      capture_output=True, text=True,
+                  )
+                  raise AssertionError(
+                      f"okd1-console crashed/exited (running={insp.stdout.strip()}):\n"
+                      f"{clogs.stdout}{clogs.stderr}"
+                  )
               try:
                   conn = http.client.HTTPConnection("127.0.0.1", 19000, timeout=5)
                   conn.request("GET", "/", headers={"Host": "okd.smoke.local"})
