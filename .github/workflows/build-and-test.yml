@@ -181,19 +181,34 @@ jobs:
           mkdir -p "${SMOKE_ROOT}/state" "${SMOKE_ROOT}/systemd"
 
           PROXY_PID=""
+          DIAG_LOG="${SMOKE_ROOT}/diag.log"
           cleanup_podman() {
             local rc=$?
             if [[ "${rc}" != "0" ]]; then
-              echo "=== FAILURE DIAGNOSTICS ===" >&2
-              sudo podman ps -a >&2 || true
-              for ctr in okd1-k3s okd1-dex okd1-console; do
-                echo "--- podman logs ${ctr} ---" >&2
-                sudo podman logs --tail 80 "${ctr}" >&2 || true
-              done
-              if [[ -f "${SMOKE_ROOT}/proxy.log" ]]; then
-                echo "--- tls proxy log ---" >&2
-                cat "${SMOKE_ROOT}/proxy.log" >&2 || true
-              fi
+              {
+                echo "=== FAILURE DIAGNOSTICS (rc=${rc}) ==="
+                if [[ -f "${SMOKE_ROOT}/step.log" ]]; then
+                  echo "--- step.log ---"
+                  tail -n 60 "${SMOKE_ROOT}/step.log" || true
+                fi
+                echo "--- podman ps -a ---"
+                sudo podman ps -a || true
+                for ctr in okd1-k3s okd1-dex okd1-console; do
+                  echo "--- podman logs ${ctr} ---"
+                  sudo podman logs --tail 60 "${ctr}" 2>&1 || true
+                done
+                if [[ -f "${SMOKE_ROOT}/proxy.log" ]]; then
+                  echo "--- tls proxy log ---"
+                  tail -n 30 "${SMOKE_ROOT}/proxy.log" || true
+                fi
+              } > "${DIAG_LOG}" 2>&1
+              cat "${DIAG_LOG}" >&2
+              python3 - "${DIAG_LOG}" <<'AEOF'
+          import pathlib, sys
+          text = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8", errors="replace")[-3500:]
+          escaped = text.replace("%", "%25").replace("\r", "").replace("\n", "%0A")
+          print(f"::error title=Live Podman Smoke Test Diagnostics::{escaped}")
+          AEOF
             fi
             if [[ -n "${PROXY_PID}" ]]; then
               sudo kill "${PROXY_PID}" >/dev/null 2>&1 || true
@@ -264,7 +279,7 @@ jobs:
           echo "Using HOST_IP=${HOST_IP} PYTHON_BIN=${PYTHON_BIN}"
 
           # Render REAL configs and systemd units via okd.config & okd.systemd
-          sudo PYTHONPATH="${PWD}/imageroot/pypkg" "${PYTHON_BIN}" - "${SMOKE_ROOT}" "${HOST_IP}" <<'PYEOF'
+          sudo PYTHONPATH="${PWD}/imageroot/pypkg" "${PYTHON_BIN}" - "${SMOKE_ROOT}" "${HOST_IP}" <<'PYEOF' 2>&1 | tee -a "${SMOKE_ROOT}/step.log"
           import pathlib, sys
           from okd import DEFAULT_IMAGES
           from okd.config import (
@@ -351,7 +366,7 @@ jobs:
           PYEOF
 
           # Execute the ACTUAL ExecStartPre + ExecStart podman commands from rendered units
-          sudo "${PYTHON_BIN}" - "${SMOKE_ROOT}" <<'PYEOF'
+          sudo "${PYTHON_BIN}" - "${SMOKE_ROOT}" <<'PYEOF' 2>&1 | tee "${SMOKE_ROOT}/step.log"
           import http.client, json, os, pathlib, shlex, subprocess, sys, time, urllib.request, ssl
 
           root = pathlib.Path(sys.argv[1])
@@ -415,7 +430,13 @@ jobs:
                   if idx == 1 and tok == "run":
                       cleaned.append("-d")
               print(f"[{unit_name}] ExecStart: {' '.join(cleaned)}", flush=True)
-              subprocess.run(cleaned, env=proc_env, check=True)
+              res = subprocess.run(cleaned, env=proc_env, capture_output=True, text=True)
+              if res.stdout:
+                  print(res.stdout, flush=True)
+              if res.stderr:
+                  print(res.stderr, flush=True)
+              if res.returncode != 0:
+                  raise RuntimeError(f"{unit_name} podman run failed (rc={res.returncode}): {res.stderr.strip() or res.stdout.strip()}")
 
           # 1. Start Dex and verify OIDC discovery (direct + via local TLS proxy)
           launch_unit("okd1-dex.service")
