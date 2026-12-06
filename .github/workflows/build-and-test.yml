@@ -191,9 +191,9 @@ jobs:
                 echo "--- podman ps -a ---"
                 sudo podman ps -a || true
                 echo "--- k3s nodes & pods ---"
-                sudo podman exec okd1-k3s k3s kubectl get nodes -o wide 2>&1 || true
-                sudo podman exec okd1-k3s k3s kubectl get nodes -o jsonpath='{range .items[*]}{.metadata.name}: {range .status.conditions[*]}{.type}={.status}({.reason}:{.message}) {end}{"\n"}{end}' 2>&1 || true
-                sudo podman exec okd1-k3s k3s kubectl get pods -A 2>&1 || true
+                sudo podman exec okd1-k3s kubectl get nodes -o wide 2>&1 || true
+                sudo podman exec okd1-k3s kubectl get nodes -o jsonpath='{range .items[*]}{.metadata.name}: {range .status.conditions[*]}{.type}={.status}({.reason}:{.message}) {end}{"\n"}{end}' 2>&1 || true
+                sudo podman exec okd1-k3s kubectl get pods -A 2>&1 || true
                 for ctr in okd1-k3s okd1-dex okd1-console; do
                   echo "--- podman logs ${ctr} (last 20) ---"
                   sudo podman logs --tail 20 "${ctr}" 2>&1 || true
@@ -488,7 +488,7 @@ jobs:
                   )
                   assert insp.returncode == 0 and insp.stdout.strip() == "true", f"okd1-k3s exited prematurely: {insp.stdout} {insp.stderr}"
               res = subprocess.run(
-                  ["/usr/bin/podman", "exec", "okd1-k3s", "k3s", "kubectl", "get", "--raw", "/readyz"],
+                  ["/usr/bin/podman", "exec", "okd1-k3s", "kubectl", "get", "--raw", "/readyz"],
                   capture_output=True, text=True,
               )
               last_readyz = f"rc={res.returncode} stdout={res.stdout.strip()!r} stderr={res.stderr.strip()!r}"
@@ -499,7 +499,7 @@ jobs:
               time.sleep(2)
           if not api_ok:
               verb = subprocess.run(
-                  ["/usr/bin/podman", "exec", "okd1-k3s", "k3s", "kubectl", "get", "--raw", "/readyz?verbose"],
+                  ["/usr/bin/podman", "exec", "okd1-k3s", "kubectl", "get", "--raw", "/readyz?verbose"],
                   capture_output=True, text=True,
               )
               ls_k3s = subprocess.run(
@@ -515,7 +515,7 @@ jobs:
           last_nodes_out = ""
           for _ in range(45):
               res = subprocess.run(
-                  ["/usr/bin/podman", "exec", "okd1-k3s", "k3s", "kubectl", "get", "nodes", "--no-headers"],
+                  ["/usr/bin/podman", "exec", "okd1-k3s", "kubectl", "get", "nodes", "--no-headers"],
                   capture_output=True, text=True,
               )
               last_nodes_out = f"rc={res.returncode} stdout={res.stdout.strip()!r} stderr={res.stderr.strip()!r}"

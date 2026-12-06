@@ -26,7 +26,6 @@ def _kubectl_cmd(module_id: str, *args: str) -> list[str]:
         "podman",
         "exec",
         _k3s_container_name(module_id),
-        "k3s",
         "kubectl",
         *args,
     ]

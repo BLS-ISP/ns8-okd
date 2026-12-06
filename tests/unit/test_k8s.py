@@ -24,7 +24,6 @@ class TestWaitForApiReady:
             "podman",
             "exec",
             "okd1-k3s",
-            "k3s",
             "kubectl",
             "get",
             "--raw",
