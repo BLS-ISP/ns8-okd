@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="OKD">
+  <defs>
+    <linearGradient id="okdGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#EE0000" />
+      <stop offset="100%" stop-color="#A30000" />
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="12" fill="#161616" />
+  <circle cx="32" cy="32" r="21" fill="none" stroke="url(#okdGrad)" stroke-width="5" />
+  <polygon points="32,15 46,23 46,41 32,49 18,41 18,23" fill="none" stroke="#FFFFFF" stroke-width="2.5" stroke-linejoin="round" />
+  <circle cx="32" cy="32" r="6" fill="url(#okdGrad)" />
+</svg>
