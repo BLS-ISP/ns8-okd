@@ -4,6 +4,15 @@ from __future__ import annotations
 import json
 import os
 import sys
+from pathlib import Path
+
+_PYPKG = Path(__file__).resolve().parents[2] / "pypkg"
+if _PYPKG.is_dir():
+    sys.path.insert(0, str(_PYPKG))
+elif os.environ.get("AGENT_INSTALL_DIR"):
+    sys.path.insert(0, str(Path(os.environ["AGENT_INSTALL_DIR"]) / "pypkg"))
+
+from okd.config import parse_admin_groups  # noqa: E402
 
 
 def _as_bool(env_key: str, default: bool = False) -> bool:
@@ -26,6 +35,15 @@ def main() -> None:
     if not server_url and role == "server" and wg_ip:
         server_url = f"https://{wg_ip}:6443"
 
+    raw_admin_groups = os.environ.get("OKD_ADMIN_GROUPS")
+    raw_admin_group = os.environ.get("OKD_ADMIN_GROUP")
+    admin_groups = parse_admin_groups(
+        admin_groups=raw_admin_groups,
+        admin_group=raw_admin_group,
+        default="Domain Admins",
+    )
+    primary_admin_group = admin_groups[0] if admin_groups else ""
+
     # Security rule: NEVER include K3S_TOKEN, DEX_CLIENT_SECRET,
     # LOCAL_ADMIN_PASSWORD, or LOCAL_ADMIN_HASH in get-configuration output.
     config = {
@@ -36,7 +54,8 @@ def main() -> None:
         "lets_encrypt": _as_bool("OKD_LETS_ENCRYPT", True),
         "http2https": _as_bool("OKD_HTTP2HTTPS", True),
         "user_domain": os.environ.get("OKD_USER_DOMAIN", "").strip(),
-        "admin_group": os.environ.get("OKD_ADMIN_GROUP", "Domain Admins").strip() or "Domain Admins",
+        "admin_group": primary_admin_group,
+        "admin_groups": admin_groups,
         "nfs_enabled": _as_bool("OKD_NFS_ENABLED", False),
         "external_api_enabled": _as_bool("OKD_EXTERNAL_API_ENABLED", False),
         "server_module_id": os.environ.get("OKD_SERVER_MODULE_ID", "").strip(),

@@ -26,6 +26,7 @@ from okd.config import (  # noqa: E402
     generate_secret,
     get_state_dir,
     hash_password_bcrypt,
+    parse_admin_groups,
     read_secrets,
     render_manifests,
     write_secrets,
@@ -226,7 +227,25 @@ def _configure_server(
     lets_encrypt = bool(request.get("lets_encrypt", True))
     http2https = bool(request.get("http2https", True))
     user_domain = str(request.get("user_domain") or "").strip()
-    admin_group = str(request.get("admin_group") or "").strip() or "Domain Admins"
+    if "admin_groups" in request:
+        admin_groups = parse_admin_groups(
+            admin_groups=request.get("admin_groups"),
+            admin_group=None,
+            default="Domain Admins",
+        )
+    elif "admin_group" in request:
+        admin_groups = parse_admin_groups(
+            admin_groups=None,
+            admin_group=request.get("admin_group"),
+            default="Domain Admins",
+        )
+    else:
+        admin_groups = parse_admin_groups(
+            admin_groups=os.environ.get("OKD_ADMIN_GROUPS"),
+            admin_group=os.environ.get("OKD_ADMIN_GROUP"),
+            default="Domain Admins",
+        )
+    primary_admin_group = admin_groups[0] if admin_groups else ""
     nfs_enabled = bool(request.get("nfs_enabled", False))
     external_api_enabled = bool(request.get("external_api_enabled", False))
 
@@ -283,7 +302,8 @@ def _configure_server(
     agent.set_env("OKD_LETS_ENCRYPT", "true" if lets_encrypt else "false")
     agent.set_env("OKD_HTTP2HTTPS", "true" if http2https else "false")
     agent.set_env("OKD_USER_DOMAIN", user_domain)
-    agent.set_env("OKD_ADMIN_GROUP", admin_group)
+    agent.set_env("OKD_ADMIN_GROUP", primary_admin_group)
+    agent.set_env("OKD_ADMIN_GROUPS", json.dumps(admin_groups))
     agent.set_env("OKD_NFS_ENABLED", "true" if nfs_enabled else "false")
     agent.set_env("OKD_EXTERNAL_API_ENABLED", "true" if external_api_enabled else "false")
     agent.set_env("OKD_SERVER_MODULE_ID", module_id)
@@ -339,7 +359,8 @@ def _configure_server(
         state_dir=state_dir,
         ingress_http_port=ingress_http_port,
         admin_email=local_admin_email,
-        admin_group=admin_group if user_domain else None,
+        admin_group=primary_admin_group if (user_domain and primary_admin_group) else None,
+        admin_groups=admin_groups if user_domain else [],
         nfs_enabled=nfs_enabled,
         wg_ip=wg_ip,
         nfs_port=nfs_port,

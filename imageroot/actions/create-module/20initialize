@@ -148,6 +148,7 @@ def main() -> None:
     agent.set_env("OKD_HTTP2HTTPS", "true")
     agent.set_env("OKD_USER_DOMAIN", "")
     agent.set_env("OKD_ADMIN_GROUP", "Domain Admins")
+    agent.set_env("OKD_ADMIN_GROUPS", '["Domain Admins"]')
     agent.set_env("OKD_NFS_ENABLED", "false")
     agent.set_env("OKD_EXTERNAL_API_ENABLED", "false")
     agent.set_env("OKD_SERVER_MODULE_ID", "")

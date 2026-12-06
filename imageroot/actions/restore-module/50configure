@@ -15,7 +15,7 @@ elif os.environ.get("AGENT_INSTALL_DIR"):
     sys.path.insert(0, str(Path(os.environ["AGENT_INSTALL_DIR"]) / "pypkg"))
 
 import agent  # noqa: E402
-from okd.config import get_state_dir, read_secrets  # noqa: E402
+from okd.config import get_state_dir, parse_admin_groups, read_secrets  # noqa: E402
 
 
 def _as_bool(env: dict[str, str], key: str, default: bool = False) -> bool:
@@ -129,6 +129,12 @@ def main() -> None:
     if callable(binder):
         binder([user_domain] if user_domain else [])
 
+    admin_groups = parse_admin_groups(
+        admin_groups=env.get("OKD_ADMIN_GROUPS"),
+        admin_group=env.get("OKD_ADMIN_GROUP"),
+        default="Domain Admins",
+    )
+
     payload = {
         "role": "server",
         "host": host,
@@ -136,7 +142,8 @@ def main() -> None:
         "lets_encrypt": _as_bool(env, "OKD_LETS_ENCRYPT", True),
         "http2https": _as_bool(env, "OKD_HTTP2HTTPS", True),
         "user_domain": user_domain,
-        "admin_group": env.get("OKD_ADMIN_GROUP", "Domain Admins").strip() or "Domain Admins",
+        "admin_group": admin_groups[0] if admin_groups else "",
+        "admin_groups": admin_groups,
         "nfs_enabled": _as_bool(env, "OKD_NFS_ENABLED", False),
         "external_api_enabled": _as_bool(env, "OKD_EXTERNAL_API_ENABLED", False),
     }

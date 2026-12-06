@@ -371,6 +371,88 @@ class TestGaneshaAndManifests:
         assert not (tmp_path / "k3s/server/manifests/40-csi-nfs.yaml").exists()
         rbac_local_only = (tmp_path / "k3s/server/manifests/30-rbac.yaml").read_text(encoding="utf-8")
         assert "ns8-okd-ldap-admin-group" not in rbac_local_only
+        docs_zero = list(yaml.safe_load_all(rbac_local_only))
+        assert len(docs_zero) == 1
+
+    def test_parse_admin_groups_all_variants(self) -> None:
+        # Both None -> default
+        assert config.parse_admin_groups() == ["Domain Admins"]
+        assert config.parse_admin_groups(default="Custom Admins") == ["Custom Admins"]
+        assert config.parse_admin_groups(default="") == []
+
+        # Explicit empty list or JSON empty array -> [] (overrides admin_group & default)
+        assert config.parse_admin_groups(admin_groups=[]) == []
+        assert config.parse_admin_groups(admin_groups=[], admin_group="Domain Admins") == []
+        assert config.parse_admin_groups(admin_groups="[]") == []
+
+        # List with whitespace, empties, duplicates, and case sensitivity
+        assert config.parse_admin_groups(
+            admin_groups=["  Domain Admins ", "", "OKD-Admins", "Domain Admins", "okd-admins", "  "]
+        ) == ["Domain Admins", "OKD-Admins", "okd-admins"]
+
+        # JSON array string
+        assert config.parse_admin_groups(
+            admin_groups='["Domain Admins", "DevOps-Team", "Domain Admins"]'
+        ) == ["Domain Admins", "DevOps-Team"]
+
+        # Comma-separated string (and invalid JSON bracket fallback)
+        assert config.parse_admin_groups(
+            admin_groups="Domain Admins, OKD-Admins , IT-Ops"
+        ) == ["Domain Admins", "OKD-Admins", "IT-Ops"]
+        assert config.parse_admin_groups(admin_groups="[not-json, Team B") == ["[not-json", "Team B"]
+
+        # Empty admin_groups string falls back to legacy admin_group (for 1.0.2 upgrades)
+        assert config.parse_admin_groups(admin_groups="", admin_group="Legacy Admins") == ["Legacy Admins"]
+        assert config.parse_admin_groups(admin_groups="", admin_group="") == []
+        assert config.parse_admin_groups(admin_groups="") == []
+
+        # Single admin_group backwards compatibility
+        assert config.parse_admin_groups(admin_group="Domain Admins") == ["Domain Admins"]
+        assert config.parse_admin_groups(admin_group="") == []
+
+        with pytest.raises(TypeError):
+            config.parse_admin_groups(admin_groups=123)  # type: ignore[arg-type]
+
+    def test_render_manifests_multi_group_rbac(self, tmp_path: Path) -> None:
+        # Multiple groups including spaces, quotes, and special chars
+        config.render_manifests(
+            state_dir=tmp_path,
+            ingress_http_port=20003,
+            admin_email="admin@okd.example.com",
+            admin_groups=["Domain Admins", "OKD-Admins", 'Ops: "Core" \\ Team', "Domain Admins"],
+            nfs_enabled=False,
+            wg_ip="10.5.4.1",
+            nfs_port=20004,
+            ingress_https_port=20005,
+        )
+        rbac_path = tmp_path / "k3s/server/manifests/30-rbac.yaml"
+        raw = rbac_path.read_bytes()
+        assert b"\r" not in raw
+        docs = list(yaml.safe_load_all(raw.decode("utf-8")))
+        assert len(docs) == 2
+        assert docs[0]["metadata"]["name"] == "ns8-okd-local-admin"
+        assert docs[1]["metadata"]["name"] == "ns8-okd-ldap-admin-group"
+        assert docs[1]["subjects"] == [
+            {"kind": "Group", "apiGroup": "rbac.authorization.k8s.io", "name": "Domain Admins"},
+            {"kind": "Group", "apiGroup": "rbac.authorization.k8s.io", "name": "OKD-Admins"},
+            {"kind": "Group", "apiGroup": "rbac.authorization.k8s.io", "name": 'Ops: "Core" \\ Team'},
+        ]
+
+        # Explicit empty admin_groups=[] omits group binding even if admin_group is passed
+        config.render_manifests(
+            state_dir=tmp_path,
+            ingress_http_port=20003,
+            admin_email="admin@okd.example.com",
+            admin_group="Domain Admins",
+            admin_groups=[],
+            nfs_enabled=False,
+            wg_ip="10.5.4.1",
+            nfs_port=20004,
+            ingress_https_port=20005,
+        )
+        docs_empty = list(yaml.safe_load_all(rbac_path.read_text(encoding="utf-8")))
+        assert len(docs_empty) == 1
+        assert docs_empty[0]["metadata"]["name"] == "ns8-okd-local-admin"
 
     def test_render_manifests_validation(self, tmp_path: Path) -> None:
         with pytest.raises(ValueError):

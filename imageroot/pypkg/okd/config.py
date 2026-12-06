@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import secrets
 import string
@@ -897,10 +898,73 @@ def build_ganesha_config(
     return rendered.replace("\r\n", "\n").replace("\r", "\n")
 
 
-def _render_admin_group_binding(admin_group: str | None) -> str:
-    if not admin_group or not admin_group.strip():
+def _dedupe_groups(items: list[Any]) -> list[str]:
+    seen: set[str] = set()
+    result: list[str] = []
+    for item in items:
+        if item is None:
+            continue
+        cleaned = str(item).strip()
+        if cleaned and cleaned not in seen:
+            seen.add(cleaned)
+            result.append(cleaned)
+    return result
+
+
+def parse_admin_groups(
+    admin_groups: list[str] | str | None = None,
+    admin_group: str | None = None,
+    default: str = "Domain Admins",
+) -> list[str]:
+    """Normalize single or multi-select AD/LDAP cluster-admin group inputs.
+
+    - Accepts a Python list, a JSON-encoded array string, or a comma-separated
+      string in ``admin_groups``, plus backwards-compatible ``admin_group``.
+    - Preserves exact case and order while stripping whitespace and deduplicating.
+    - Explicitly passing ``admin_groups=[]`` (or ``"[]"``) returns ``[]``.
+    - If both ``admin_groups is None`` and ``admin_group is None``, returns
+      ``[default]`` when ``default`` is non-empty (else ``[]``).
+    """
+    if admin_groups is not None:
+        if isinstance(admin_groups, (list, tuple)):
+            return _dedupe_groups(list(admin_groups))
+        if isinstance(admin_groups, str):
+            raw = admin_groups.strip()
+            if not raw:
+                if admin_group is not None:
+                    return parse_admin_groups(admin_groups=None, admin_group=admin_group, default="")
+                return []
+            if raw.startswith("["):
+                try:
+                    parsed = json.loads(raw)
+                    if isinstance(parsed, list):
+                        return _dedupe_groups(parsed)
+                except ValueError:
+                    pass
+            return _dedupe_groups(raw.split(","))
+        raise TypeError(f"admin_groups must be list[str], str, or None, got {type(admin_groups).__name__}")
+
+    if admin_group is not None:
+        raw_single = str(admin_group).strip()
+        if not raw_single:
+            return []
+        return _dedupe_groups(raw_single.split(","))
+
+    default_clean = default.strip() if default else ""
+    return [default_clean] if default_clean else []
+
+
+def _render_admin_group_binding(admin_groups: list[str]) -> str:
+    if not admin_groups:
         return ""
-    group_escaped = admin_group.strip().replace("\\", "\\\\").replace('"', '\\"')
+    subject_blocks = []
+    for group in admin_groups:
+        group_quoted = json.dumps(group, ensure_ascii=False)
+        subject_blocks.append(
+            "  - kind: Group\n"
+            "    apiGroup: rbac.authorization.k8s.io\n"
+            f"    name: {group_quoted}\n"
+        )
     return (
         "---\n"
         "apiVersion: rbac.authorization.k8s.io/v1\n"
@@ -914,9 +978,7 @@ def _render_admin_group_binding(admin_group: str | None) -> str:
         "  kind: ClusterRole\n"
         "  name: cluster-admin\n"
         "subjects:\n"
-        "  - kind: Group\n"
-        "    apiGroup: rbac.authorization.k8s.io\n"
-        f'    name: "{group_escaped}"\n'
+        + "".join(subject_blocks)
     )
 
 
@@ -924,15 +986,18 @@ def render_manifests(
     state_dir: Path,
     ingress_http_port: int,
     admin_email: str,
-    admin_group: str | None,
-    nfs_enabled: bool,
-    wg_ip: str,
-    nfs_port: int,
+    admin_group: str | None = None,
+    nfs_enabled: bool = False,
+    wg_ip: str = "",
+    nfs_port: int = 2049,
     ingress_https_port: int | None = None,
+    admin_groups: list[str] | str | None = None,
 ) -> list[Path]:
     """Render k3s auto-deploy manifests into ``state_dir/k3s/server/manifests``.
 
-    Removes ``40-csi-nfs.yaml`` if ``nfs_enabled`` is ``False``.
+    Supports multiple LDAP/AD cluster-admin groups via ``admin_groups`` while
+    remaining backwards-compatible with single ``admin_group``. Removes
+    ``40-csi-nfs.yaml`` if ``nfs_enabled`` is ``False``.
     """
     ingress_port = int(ingress_http_port)
     if not (1 <= ingress_port <= 65535) or ingress_port in (80, 443):
@@ -951,6 +1016,17 @@ def render_manifests(
 
     if not admin_email or not admin_email.strip():
         raise ValueError("admin_email must not be empty")
+
+    if admin_groups is not None:
+        resolved_groups = parse_admin_groups(
+            admin_groups=admin_groups,
+            admin_group=admin_group,
+            default="",
+        )
+    elif admin_group is not None:
+        resolved_groups = parse_admin_groups(admin_group=admin_group, default="")
+    else:
+        resolved_groups = []
 
     manifests_dir = Path(state_dir) / "k3s" / "server" / "manifests"
     manifests_dir.mkdir(parents=True, exist_ok=True)
@@ -975,12 +1051,12 @@ def render_manifests(
     write_text_atomic(olm_path, olm_content, mode=0o644)
     written.append(olm_path)
 
-    # 3. RBAC ClusterRoleBindings (local admin + optional LDAP admin group)
+    # 3. RBAC ClusterRoleBindings (local admin + optional LDAP admin groups)
     rbac_tmpl = (tmpl_dir / "30-rbac.yaml.tmpl").read_text(encoding="utf-8")
     email_escaped = admin_email.strip().lower().replace("\\", "\\\\").replace('"', '\\"')
     rbac_content = Template(rbac_tmpl).safe_substitute(
         ADMIN_EMAIL=email_escaped,
-        ADMIN_GROUP_BINDING=_render_admin_group_binding(admin_group),
+        ADMIN_GROUP_BINDING=_render_admin_group_binding(resolved_groups),
     )
     rbac_path = manifests_dir / "30-rbac.yaml"
     write_text_atomic(rbac_path, rbac_content, mode=0o644)

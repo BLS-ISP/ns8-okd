@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-__version__ = "1.0.1"
+__version__ = "1.0.3"
 
 DEFAULT_IMAGES: dict[str, str] = {
     "k3s": "docker.io/rancher/k3s:v1.31.4-k3s1",

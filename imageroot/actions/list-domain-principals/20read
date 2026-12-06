@@ -1,0 +1,196 @@
+#!/usr/bin/env python3
+"""Query and filter NS8 Samba AD / OpenLDAP users and groups via Ldapproxy + Ldapclient.
+
+Uses only ``cluster:accountconsumer``-permitted APIs (``Ldapproxy().get_domains_list()``,
+``agent.get_bound_domain_list()``, ``agent.bind_user_domains()``, ``Ldapproxy().get_domain()``,
+and ``agent.ldapclient.Ldapclient.factory(**dom_cfg)``).
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+from typing import Any
+
+import agent
+import agent.ldapclient
+import agent.ldapproxy
+
+
+def _read_stdin_json() -> dict[str, Any]:
+    raw = sys.stdin.read().strip()
+    if not raw:
+        return {}
+    parsed = json.loads(raw)
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def _ensure_domain_bound_and_load_config(domain_name: str) -> dict[str, Any]:
+    """Verify ``domain_name`` exists via Redis, ensure bound, and load its LDAP config."""
+    lp_probe = agent.ldapproxy.Ldapproxy()
+    known_domains = lp_probe.get_domains_list()
+    if not isinstance(known_domains, list) or domain_name not in known_domains:
+        raise KeyError(f"NS8 user domain {domain_name!r} was not found")
+
+    rdb = agent.redis_connect()
+    bound_domains = agent.get_bound_domain_list(rdb)
+    if domain_name not in bound_domains:
+        updated_domains = list(dict.fromkeys([*bound_domains, domain_name]))
+        agent.bind_user_domains(updated_domains)
+
+    # Fresh Ldapproxy instance after bind_user_domains so bound_domain_list includes domain_name
+    dom_cfg = agent.ldapproxy.Ldapproxy().get_domain(domain_name)
+    if not isinstance(dom_cfg, dict) or not dom_cfg.get("schema"):
+        raise KeyError(f"NS8 user domain {domain_name!r} configuration could not be loaded")
+    return dom_cfg
+
+
+def _normalize_users(raw_users: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    seen: set[str] = set()
+    normalized: list[dict[str, Any]] = []
+    for item in raw_users:
+        if not isinstance(item, dict):
+            continue
+        uname = str(item.get("user") or "").strip()
+        if not uname or uname.lower() in seen:
+            continue
+        seen.add(uname.lower())
+        mail_val = item.get("mail")
+        if isinstance(mail_val, list):
+            mail_str = str(mail_val[0]).strip() if mail_val else ""
+        else:
+            mail_str = str(mail_val or "").strip()
+        disp_val = item.get("display_name")
+        if isinstance(disp_val, list):
+            disp_str = str(disp_val[0]).strip() if disp_val else ""
+        else:
+            disp_str = str(disp_val or "").strip()
+        normalized.append(
+            {
+                "user": uname,
+                "display_name": disp_str,
+                "mail": mail_str,
+                "locked": bool(item.get("locked", False)),
+            }
+        )
+    normalized.sort(key=lambda u: u["user"].lower())
+    return normalized
+
+
+def _normalize_groups(raw_groups: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    seen: set[str] = set()
+    normalized: list[dict[str, Any]] = []
+    for item in raw_groups:
+        if not isinstance(item, dict):
+            continue
+        gname = str(item.get("group") or "").strip()
+        if not gname or gname.lower() in seen:
+            continue
+        seen.add(gname.lower())
+        members = item.get("users")
+        if isinstance(members, list):
+            member_count = len(members)
+        else:
+            try:
+                member_count = max(0, int(item.get("member_count") or 0))
+            except (TypeError, ValueError):
+                member_count = 0
+        normalized.append(
+            {
+                "group": gname,
+                "description": str(item.get("description") or "").strip(),
+                "member_count": member_count,
+            }
+        )
+    normalized.sort(key=lambda g: g["group"].lower())
+    return normalized
+
+
+def main() -> None:
+    data = _read_stdin_json()
+    domain = str(data.get("domain") or "").strip()
+    kind = str(data.get("kind") or "all").strip().lower()
+    if kind not in ("groups", "users", "all"):
+        kind = "all"
+    search = str(data.get("search") or "").strip().lower()
+
+    raw_limit = data.get("limit", 500)
+    try:
+        limit = max(1, min(5000, int(raw_limit)))
+    except (TypeError, ValueError):
+        limit = 500
+
+    if not domain:
+        agent.set_status("validation-failed")
+        json.dump(
+            [{"field": "domain", "parameter": "domain", "value": domain, "error": "domain_required"}],
+            sys.stdout,
+        )
+        sys.exit(2)
+
+    try:
+        dom_cfg = _ensure_domain_bound_and_load_config(domain)
+    except KeyError:
+        agent.set_status("validation-failed")
+        json.dump(
+            [{"field": "domain", "parameter": "domain", "value": domain, "error": "domain_not_found"}],
+            sys.stdout,
+        )
+        sys.exit(2)
+
+    schema = str(dom_cfg.get("schema") or "ad").strip().lower()
+
+    # Upstream LdapclientBase.__enter__() executes `pass` (returning None rather than self),
+    # so instantiate `lc` first and use `with lc:` (without `as`) so `lc` stays bound and unbinds on exit.
+    raw_users: list[dict[str, Any]] = []
+    raw_groups: list[dict[str, Any]] = []
+    lc = agent.ldapclient.Ldapclient.factory(**dom_cfg)
+    with lc:
+        if kind in ("users", "all"):
+            fetched_users = lc.list_users(extra_info=True)
+            if isinstance(fetched_users, list):
+                raw_users = fetched_users
+        if kind in ("groups", "all"):
+            fetched_groups = lc.list_groups()
+            if isinstance(fetched_groups, list):
+                raw_groups = fetched_groups
+
+    all_users = _normalize_users(raw_users)
+    all_groups = _normalize_groups(raw_groups)
+
+    total_users = len(all_users)
+    total_groups = len(all_groups)
+
+    if search:
+        filtered_users = [
+            u
+            for u in all_users
+            if search in u["user"].lower()
+            or search in u["display_name"].lower()
+            or search in u["mail"].lower()
+        ]
+        filtered_groups = [
+            g
+            for g in all_groups
+            if search in g["group"].lower()
+            or search in g["description"].lower()
+        ]
+    else:
+        filtered_users = all_users
+        filtered_groups = all_groups
+
+    output = {
+        "domain": domain,
+        "schema": schema,
+        "total_users": total_users,
+        "total_groups": total_groups,
+        "users": filtered_users[:limit],
+        "groups": filtered_groups[:limit],
+    }
+
+    json.dump(output, sys.stdout)
+    sys.stdout.write("\n")
+
+
+if __name__ == "__main__":
+    main()

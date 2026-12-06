@@ -46,8 +46,18 @@
     "admin_group": {
       "type": "string",
       "title": "Cluster admin group",
-      "description": "Directory group mapped to Kubernetes cluster-admin when user_domain is enabled",
+      "description": "Directory group mapped to Kubernetes cluster-admin when user_domain is enabled (legacy single-group field)",
       "default": "Domain Admins"
+    },
+    "admin_groups": {
+      "type": "array",
+      "title": "Cluster admin groups",
+      "description": "Directory groups mapped to Kubernetes cluster-admin when user_domain is enabled",
+      "items": {
+        "type": "string",
+        "maxLength": 256
+      },
+      "maxItems": 64
     },
     "nfs_enabled": {
       "type": "boolean",

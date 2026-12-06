@@ -21,6 +21,15 @@
       @close="error.listUserDomains = ''"
     />
     <NsInlineNotification
+      v-if="error.listDomainGroups"
+      kind="warning"
+      :title="$t('action.list-domain-groups')"
+      :description="error.listDomainGroups"
+      :showCloseButton="true"
+      class="mg-bottom-md"
+      @close="error.listDomainGroups = ''"
+    />
+    <NsInlineNotification
       v-if="error.configureModule"
       kind="error"
       :title="$t('action.configure-module')"
@@ -94,6 +103,7 @@
         />
 
         <div class="settings-grid">
+          <!-- Left Column: Domains, TLS, Storage & External API -->
           <div>
             <!-- Console Hostname -->
             <div class="form-field">
@@ -158,49 +168,6 @@
                 {{ $t("settings.http2https_helper") }}
               </div>
             </div>
-          </div>
-
-          <div>
-            <!-- NS8 User Domain (LDAP/AD SSO via Dex) -->
-            <div class="form-field">
-              <label for="okd-user-domain" class="bx--label">
-                {{ $t("settings.user_domain_label") }}
-              </label>
-              <select
-                id="okd-user-domain"
-                v-model="userDomain"
-                class="bx--select-input"
-                style="width: 100%; background-color: #f4f4f4; border-bottom: 1px solid #8d8d8d"
-                :disabled="loading.configureModule || loading.listUserDomains"
-              >
-                <option value="">
-                  {{ $t("settings.user_domain_none") }}
-                </option>
-                <option
-                  v-for="dom in userDomains"
-                  :key="dom.name"
-                  :value="dom.name"
-                >
-                  {{ dom.name }} ({{ dom.schema || dom.location || "LDAP" }})
-                </option>
-              </select>
-              <div class="helper-text">
-                {{ $t("settings.user_domain_helper") }}
-              </div>
-            </div>
-
-            <!-- Admin Group (when User Domain is selected) -->
-            <div v-if="userDomain" class="form-field">
-              <NsTextInput
-                ref="admin_group"
-                v-model.trim="adminGroup"
-                :label="$t('settings.admin_group_label')"
-                :placeholder="$t('settings.admin_group_placeholder')"
-                :helperText="$t('settings.admin_group_helper')"
-                :invalidMessage="error.admin_group"
-                :disabled="loading.configureModule"
-              />
-            </div>
 
             <!-- Shared Storage (Userspace NFS-Ganesha + CSI-Driver-NFS) -->
             <div class="form-field">
@@ -242,6 +209,84 @@
               />
             </div>
           </div>
+
+          <!-- Right Column: NS8 User Domain (AD/LDAP SSO) & Live Group Picker -->
+          <div>
+            <div class="form-field">
+              <label for="okd-user-domain" class="bx--label">
+                {{ $t("settings.user_domain_label") }}
+              </label>
+              <div class="domain-select-row">
+                <select
+                  id="okd-user-domain"
+                  v-model="userDomain"
+                  class="bx--select-input"
+                  style="background-color: #f4f4f4; border-bottom: 1px solid #8d8d8d"
+                  :disabled="loading.configureModule || loading.listUserDomains"
+                  @change="onUserDomainChange"
+                >
+                  <option value="">
+                    {{ $t("settings.user_domain_none") }}
+                  </option>
+                  <option
+                    v-for="dom in userDomains"
+                    :key="dom.name"
+                    :value="dom.name"
+                  >
+                    {{ dom.name }} ({{ dom.schema === "ad" ? "Samba AD" : dom.schema || dom.location || "LDAP" }})
+                  </option>
+                </select>
+                <NsButton
+                  v-if="userDomain"
+                  kind="ghost"
+                  size="field"
+                  type="button"
+                  :icon="Renew20"
+                  :disabled="loading.listDomainGroups || loading.configureModule"
+                  @click="reloadDirectory"
+                >
+                  {{ $t("settings.reload_directory") }}
+                </NsButton>
+              </div>
+              <div class="helper-text">
+                {{ $t("settings.user_domain_helper") }}
+              </div>
+            </div>
+
+            <!-- Live Searchable AD/LDAP Admin Groups Picker -->
+            <DomainPrincipalPicker
+              ref="admin_groups"
+              v-model="selectedAdminGroups"
+              principalType="group"
+              tagKind="teal"
+              :items="allDirectoryGroups"
+              :totalCount="allDirectoryGroups.length"
+              :loading="loading.listDomainGroups"
+              :disabled="loading.configureModule || !userDomain"
+              :title="$t('settings.admin_groups_label')"
+              :placeholder="
+                userDomain
+                  ? $t('settings.group_search_placeholder')
+                  : $t('settings.select_domain_first_placeholder')
+              "
+              :helperText="
+                userDomain
+                  ? $t('settings.admin_groups_helper')
+                  : $t('settings.admin_groups_disabled_helper')
+              "
+              :invalidMessage="error.admin_groups || error.admin_group"
+              :emptySelectionLabel="$t('settings.no_groups_selected')"
+              :noResultsLabel="$t('settings.no_matching_groups')"
+              :loadingLabel="$t('settings.loading_directory')"
+              :countTemplate="$t('settings.groups_count_summary')"
+              :memberCountTemplate="$t('settings.group_members_count')"
+              :addCustomTemplate="$t('settings.add_custom_group')"
+              :browseListLabel="$t('settings.browse_directory')"
+              :hideListLabel="$t('settings.hide_directory')"
+              :removeAriaLabel="$t('settings.remove_principal')"
+              :clearSearchLabel="$t('settings.clear_search')"
+            />
+          </div>
         </div>
 
         <!-- Submit -->
@@ -270,17 +315,21 @@ import {
   PageTitleService,
 } from "@nethserver/ns8-ui-lib";
 import to from "@/utils/to";
+import DomainPrincipalPicker from "@/components/DomainPrincipalPicker.vue";
 
 import Save20 from "@carbon/icons-vue/es/save/20";
+import Renew20 from "@carbon/icons-vue/es/renew/20";
 import BareMetalServer20 from "@carbon/icons-vue/es/bare-metal-server/20";
 import ArrowRight20 from "@carbon/icons-vue/es/arrow--right/20";
 
 const FQDN_REGEX = /^(?=.{1,253}$)(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,63}$/;
+const DEFAULT_ADMIN_GROUPS = ["Domain Admins"];
 
 export default {
   name: "Settings",
   components: {
     BareMetalServer20,
+    DomainPrincipalPicker,
   },
   mixins: [QueryParamService, TaskService, UtilService, PageTitleService],
   pageTitle() {
@@ -293,6 +342,7 @@ export default {
       },
       urlCheckInterval: null,
       Save20,
+      Renew20,
       ArrowRight20,
       role: "server",
       configured: false,
@@ -302,7 +352,10 @@ export default {
       letsEncrypt: true,
       http2https: true,
       userDomain: "",
-      adminGroup: "Domain Admins",
+      selectedAdminGroups: [...DEFAULT_ADMIN_GROUPS],
+      allDirectoryGroups: [],
+      directoryCache: {},
+      fallbackTriggeredForDomain: "",
       nfsEnabled: false,
       externalApiEnabled: false,
       serverModuleId: "",
@@ -313,15 +366,18 @@ export default {
       loading: {
         getConfiguration: false,
         listUserDomains: false,
+        listDomainGroups: false,
         configureModule: false,
       },
       error: {
         getConfiguration: "",
         listUserDomains: "",
+        listDomainGroups: "",
         configureModule: "",
         host: "",
         apps_domain: "",
         admin_group: "",
+        admin_groups: "",
       },
     };
   },
@@ -365,6 +421,189 @@ export default {
       this.error.host = "";
       if (!this.appsDomainCustomized) {
         this.appsDomain = this.host ? `apps.${this.host}` : "";
+      }
+    },
+    onUserDomainChange() {
+      this.error.listDomainGroups = "";
+      this.error.admin_groups = "";
+      this.error.admin_group = "";
+      if (this.userDomain) {
+        this.loadDomainGroups(this.userDomain, false);
+      } else {
+        this.allDirectoryGroups = [];
+      }
+    },
+    reloadDirectory() {
+      if (this.userDomain) {
+        this.$delete(this.directoryCache, this.userDomain);
+        this.loadDomainGroups(this.userDomain, true);
+      }
+    },
+    parseAdminGroups(groupsArr, singleStr) {
+      if (Array.isArray(groupsArr)) {
+        const cleaned = groupsArr
+          .map((g) => String(g || "").trim())
+          .filter(Boolean);
+        return cleaned;
+      }
+      if (typeof singleStr === "string" && singleStr.trim()) {
+        return singleStr
+          .split(",")
+          .map((g) => g.trim())
+          .filter(Boolean);
+      }
+      return [...DEFAULT_ADMIN_GROUPS];
+    },
+    normalizeDirectoryGroups(rawGroups) {
+      if (!Array.isArray(rawGroups)) {
+        return [];
+      }
+      return rawGroups
+        .filter((g) => g && g.group)
+        .map((g) => ({
+          group: String(g.group),
+          description: String(g.description || ""),
+          member_count:
+            typeof g.member_count === "number"
+              ? g.member_count
+              : Array.isArray(g.users)
+              ? g.users.length
+              : undefined,
+        }))
+        .sort((a, b) => a.group.localeCompare(b.group));
+    },
+    loadDomainGroups(domain, forceReload = false) {
+      if (!this.core || !domain) {
+        return;
+      }
+      this.error.listDomainGroups = "";
+      this.fallbackTriggeredForDomain = "";
+
+      const cached = this.directoryCache[domain];
+      if (!forceReload && cached && cached.loaded) {
+        this.allDirectoryGroups = cached.groups;
+        return;
+      }
+
+      this.listClusterDomainGroups(domain);
+    },
+    async listClusterDomainGroups(domain) {
+      this.loading.listDomainGroups = true;
+      const eventId = this.getUuid();
+
+      this.core.$root.$once(
+        `list-domain-groups-completed-${eventId}`,
+        (taskContext, taskResult) => {
+          const rawGroups =
+            (taskResult && taskResult.output && taskResult.output.groups) || [];
+          const normalized = this.normalizeDirectoryGroups(rawGroups);
+          this.$set(this.directoryCache, domain, {
+            groups: normalized,
+            loaded: true,
+          });
+          if (this.userDomain === domain) {
+            this.allDirectoryGroups = normalized;
+          }
+          this.loading.listDomainGroups = false;
+        }
+      );
+      this.core.$root.$once(`list-domain-groups-aborted-${eventId}`, () => {
+        this.loading.listDomainGroups = false;
+        this.triggerFallbackPrincipalsOnce(domain);
+      });
+
+      const [err] = await to(
+        this.createClusterTaskForApp({
+          action: "list-domain-groups",
+          data: {
+            domain,
+          },
+          extra: {
+            title: this.$t("action.list-domain-groups"),
+            isNotificationHidden: true,
+            eventId,
+          },
+        })
+      );
+
+      if (err) {
+        this.loading.listDomainGroups = false;
+        this.triggerFallbackPrincipalsOnce(domain);
+      }
+    },
+    triggerFallbackPrincipalsOnce(domain) {
+      if (this.fallbackTriggeredForDomain === domain) {
+        return;
+      }
+      this.fallbackTriggeredForDomain = domain;
+      this.fallbackListDomainPrincipals(domain);
+    },
+    async fallbackListDomainPrincipals(domain) {
+      if (!this.core || !this.instanceName || !domain) {
+        return;
+      }
+      this.loading.listDomainGroups = true;
+      const eventId = this.getUuid();
+
+      this.core.$root.$once(
+        `list-domain-principals-completed-${eventId}`,
+        (taskContext, taskResult) => {
+          const out = (taskResult && taskResult.output) || {};
+          const normalized = this.normalizeDirectoryGroups(out.groups);
+          this.$set(this.directoryCache, domain, {
+            groups: normalized,
+            loaded: true,
+          });
+          if (this.userDomain === domain) {
+            this.allDirectoryGroups = normalized;
+          }
+          this.loading.listDomainGroups = false;
+        }
+      );
+      this.core.$root.$once(
+        `list-domain-principals-aborted-${eventId}`,
+        (taskResult) => {
+          this.loading.listDomainGroups = false;
+          this.error.listDomainGroups = this.$t(
+            "settings.cannot_load_domain_groups"
+          );
+          this.createErrorNotificationForApp(
+            taskResult,
+            this.$t("settings.cannot_load_domain_groups")
+          );
+        }
+      );
+      this.core.$root.$once(
+        `list-domain-principals-validation-failed-${eventId}`,
+        () => {
+          this.loading.listDomainGroups = false;
+          this.error.listDomainGroups = this.$t(
+            "settings.cannot_load_domain_groups"
+          );
+        }
+      );
+
+      const [err] = await to(
+        this.createModuleTaskForApp(this.instanceName, {
+          action: "list-domain-principals",
+          data: {
+            domain,
+            kind: "groups",
+            search: "",
+          },
+          extra: {
+            title: this.$t("action.list-domain-principals"),
+            isNotificationHidden: true,
+            eventId,
+          },
+        })
+      );
+
+      if (err) {
+        this.loading.listDomainGroups = false;
+        this.error.listDomainGroups = this.$t(
+          "settings.cannot_load_domain_groups"
+        );
       }
     },
     async getConfiguration() {
@@ -422,7 +661,10 @@ export default {
       this.http2https =
         typeof cfg.http2https === "boolean" ? cfg.http2https : true;
       this.userDomain = cfg.user_domain || "";
-      this.adminGroup = cfg.admin_group || "Domain Admins";
+      this.selectedAdminGroups = this.parseAdminGroups(
+        cfg.admin_groups,
+        cfg.admin_group
+      );
       this.nfsEnabled = Boolean(cfg.nfs_enabled);
       this.externalApiEnabled = Boolean(cfg.external_api_enabled);
       this.serverModuleId = cfg.server_module_id || "";
@@ -436,6 +678,10 @@ export default {
       });
 
       this.loading.getConfiguration = false;
+
+      if (this.role !== "agent" && this.userDomain) {
+        this.loadDomainGroups(this.userDomain, false);
+      }
     },
     async listUserDomains() {
       this.loading.listUserDomains = true;
@@ -506,11 +752,6 @@ export default {
         isValid = false;
       }
 
-      if (this.userDomain && !this.adminGroup) {
-        this.error.admin_group = this.$t("common.required");
-        isValid = false;
-      }
-
       return isValid;
     },
     async configureModule() {
@@ -537,6 +778,10 @@ export default {
         this.configureModuleCompleted
       );
 
+      const cleanGroups = (this.selectedAdminGroups || [])
+        .map((g) => String(g || "").trim())
+        .filter(Boolean);
+
       const payload = {
         role: "server",
         host: this.host.toLowerCase(),
@@ -544,7 +789,8 @@ export default {
         lets_encrypt: Boolean(this.letsEncrypt),
         http2https: Boolean(this.http2https),
         user_domain: this.userDomain || "",
-        admin_group: this.adminGroup || "Domain Admins",
+        admin_groups: cleanGroups,
+        admin_group: cleanGroups[0] || "",
         nfs_enabled: Boolean(this.nfsEnabled),
         external_api_enabled: Boolean(this.externalApiEnabled),
       };
@@ -588,7 +834,11 @@ export default {
 
         if (param && Object.prototype.hasOwnProperty.call(this.error, param)) {
           this.error[param] = message;
-          if (!focusAlreadySet && this.$refs[param]) {
+          if (
+            !focusAlreadySet &&
+            this.$refs[param] &&
+            typeof this.$refs[param].focus === "function"
+          ) {
             this.focusElement(param);
             focusAlreadySet = true;
           }
