@@ -1,0 +1,34 @@
+[Unit]
+Description=NS8 OKD Dex OIDC Provider (${MODULE_ID})
+Documentation=https://dexidp.io/docs/
+After=network-online.target ${MODULE_ID}-k3s.service
+Wants=${MODULE_ID}-k3s.service
+
+[Service]
+Type=notify
+NotifyAccess=all
+EnvironmentFile=${STATE_DIR}/environment
+ExecStartPre=/bin/rm -f %t/${MODULE_ID}-dex.pid %t/${MODULE_ID}-dex.ctr-id
+ExecStartPre=-/usr/bin/podman rm -f --ignore ${MODULE_ID}-dex
+ExecStart=/usr/bin/podman run \
+    --conmon-pidfile %t/${MODULE_ID}-dex.pid \
+    --cidfile %t/${MODULE_ID}-dex.ctr-id \
+    --cgroups=no-conmon \
+    --sdnotify=conmon \
+    --replace \
+    --name ${MODULE_ID}-dex \
+    --pull=missing \
+    --publish 127.0.0.1:${TCP_PORT_DEX}:5556 \
+    -v ${STATE_DIR}/dex:/var/dex:Z \
+    -v ${STATE_DIR}/dex/config.yaml:/etc/dex/config.yaml:ro,Z \
+    ${DEX_IMAGE} \
+    dex serve /etc/dex/config.yaml
+ExecStop=/usr/bin/podman stop --ignore --cidfile %t/${MODULE_ID}-dex.ctr-id -t 15
+ExecStopPost=/usr/bin/podman rm -f --ignore --cidfile %t/${MODULE_ID}-dex.ctr-id
+Restart=on-failure
+RestartSec=5
+TimeoutStartSec=90
+TimeoutStopSec=30
+
+[Install]
+WantedBy=multi-user.target

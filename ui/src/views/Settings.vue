@@ -1,0 +1,594 @@
+<template>
+  <div>
+    <h1 class="page-title">{{ $t("settings.title") }}</h1>
+
+    <!-- Error notifications -->
+    <NsInlineNotification
+      v-if="error.getConfiguration"
+      kind="error"
+      :title="$t('action.get-configuration')"
+      :description="error.getConfiguration"
+      :showCloseButton="false"
+      class="mg-bottom-md"
+    />
+    <NsInlineNotification
+      v-if="error.listUserDomains"
+      kind="warning"
+      :title="$t('action.list-user-domains')"
+      :description="error.listUserDomains"
+      :showCloseButton="true"
+      class="mg-bottom-md"
+      @close="error.listUserDomains = ''"
+    />
+    <NsInlineNotification
+      v-if="error.configureModule"
+      kind="error"
+      :title="$t('action.configure-module')"
+      :description="error.configureModule"
+      :showCloseButton="true"
+      class="mg-bottom-md"
+      @close="error.configureModule = ''"
+    />
+    <NsInlineNotification
+      v-if="successMessage"
+      kind="success"
+      :title="successMessage"
+      :showCloseButton="true"
+      class="mg-bottom-md"
+      @close="successMessage = ''"
+    />
+
+    <!-- Agent read-only settings -->
+    <div v-if="role === 'agent'" class="ns-card form-section">
+      <div class="ns-card-header">
+        <h2 class="ns-card-title">
+          <BareMetalServer20 />
+          <span>{{ $t("settings.agent_settings_title") }}</span>
+        </h2>
+      </div>
+      <p class="mg-bottom-md">{{ $t("settings.agent_settings_description") }}</p>
+
+      <div class="key-value-row">
+        <span class="key-label">{{ $t("status.control_plane_module") }}</span>
+        <span class="key-value mono">{{ serverModuleId || "-" }}</span>
+      </div>
+      <div class="key-value-row">
+        <span class="key-label">{{ $t("status.control_plane_url") }}</span>
+        <span class="key-value mono">{{ serverUrl || "-" }}</span>
+      </div>
+      <div class="key-value-row">
+        <span class="key-label">{{ $t("status.wireguard_ip") }}</span>
+        <span class="key-value mono">{{ wgIp || "-" }}</span>
+      </div>
+
+      <div v-if="serverModuleId" class="mg-top-md">
+        <NsButton kind="primary" :icon="ArrowRight20" @click="openControlPlane">
+          {{
+            $t("status.open_control_plane", {
+              module: serverModuleId,
+            })
+          }}
+        </NsButton>
+      </div>
+    </div>
+
+    <!-- Server configuration form -->
+    <div v-else class="ns-card form-section">
+      <div v-if="loading.getConfiguration" class="helper-text mg-bottom-md">
+        {{ $t("common.loading") }}
+      </div>
+
+      <form v-else @submit.prevent="configureModule">
+        <!-- DNS & Wildcard TLS Info Banner -->
+        <NsInlineNotification
+          kind="info"
+          :title="$t('settings.dns_tls_info_title')"
+          :description="
+            $t('settings.dns_tls_info_description', {
+              host: host || 'okd.example.com',
+              appsDomain: effectiveAppsDomain,
+            })
+          "
+          :showCloseButton="false"
+          class="mg-bottom-lg"
+        />
+
+        <!-- Console Hostname -->
+        <div class="form-field">
+          <NsTextInput
+            ref="host"
+            v-model.trim="host"
+            :label="$t('settings.host_label')"
+            :placeholder="$t('settings.host_placeholder')"
+            :helperText="$t('settings.host_helper')"
+            :invalidMessage="error.host"
+            :disabled="loading.configureModule"
+            @input="onHostInput"
+          />
+        </div>
+
+        <!-- Wildcard Apps Domain -->
+        <div class="form-field">
+          <NsTextInput
+            ref="apps_domain"
+            v-model.trim="appsDomain"
+            :label="$t('settings.apps_domain_label')"
+            :placeholder="defaultAppsDomainPlaceholder"
+            :helperText="
+              $t('settings.apps_domain_helper', {
+                appsDomain: effectiveAppsDomain,
+              })
+            "
+            :invalidMessage="error.apps_domain"
+            :disabled="loading.configureModule"
+            @input="appsDomainCustomized = true"
+          />
+        </div>
+
+        <!-- Let's Encrypt -->
+        <div class="form-field">
+          <NsToggle
+            v-model="letsEncrypt"
+            value="letsEncrypt"
+            :label="$t('settings.lets_encrypt_label')"
+            :disabled="loading.configureModule"
+          >
+            <template slot="text-left">{{ $t("common.disabled") }}</template>
+            <template slot="text-right">{{ $t("common.enabled") }}</template>
+          </NsToggle>
+          <div class="helper-text">
+            {{ $t("settings.lets_encrypt_helper") }}
+          </div>
+        </div>
+
+        <!-- Force HTTPS -->
+        <div class="form-field">
+          <NsToggle
+            v-model="http2https"
+            value="http2https"
+            :label="$t('settings.http2https_label')"
+            :disabled="loading.configureModule"
+          >
+            <template slot="text-left">{{ $t("common.disabled") }}</template>
+            <template slot="text-right">{{ $t("common.enabled") }}</template>
+          </NsToggle>
+          <div class="helper-text">
+            {{ $t("settings.http2https_helper") }}
+          </div>
+        </div>
+
+        <hr style="border: none; border-top: 1px solid #e0e0e0; margin: 1.5rem 0" />
+
+        <!-- NS8 User Domain (LDAP/AD SSO via Dex) -->
+        <div class="form-field">
+          <label for="okd-user-domain" class="bx--label">
+            {{ $t("settings.user_domain_label") }}
+          </label>
+          <select
+            id="okd-user-domain"
+            v-model="userDomain"
+            class="bx--select-input"
+            style="width: 100%; background-color: #f4f4f4; border-bottom: 1px solid #8d8d8d"
+            :disabled="loading.configureModule || loading.listUserDomains"
+          >
+            <option value="">
+              {{ $t("settings.user_domain_none") }}
+            </option>
+            <option
+              v-for="dom in userDomains"
+              :key="dom.name"
+              :value="dom.name"
+            >
+              {{ dom.name }} ({{ dom.schema || dom.location || "LDAP" }})
+            </option>
+          </select>
+          <div class="helper-text">
+            {{ $t("settings.user_domain_helper") }}
+          </div>
+        </div>
+
+        <!-- Admin Group (when User Domain is selected) -->
+        <div v-if="userDomain" class="form-field">
+          <NsTextInput
+            ref="admin_group"
+            v-model.trim="adminGroup"
+            :label="$t('settings.admin_group_label')"
+            :placeholder="$t('settings.admin_group_placeholder')"
+            :helperText="$t('settings.admin_group_helper')"
+            :invalidMessage="error.admin_group"
+            :disabled="loading.configureModule"
+          />
+        </div>
+
+        <hr style="border: none; border-top: 1px solid #e0e0e0; margin: 1.5rem 0" />
+
+        <!-- Shared Storage (Userspace NFS-Ganesha + CSI-Driver-NFS) -->
+        <div class="form-field">
+          <NsToggle
+            v-model="nfsEnabled"
+            value="nfsEnabled"
+            :label="$t('settings.nfs_enabled_label')"
+            :disabled="loading.configureModule"
+          >
+            <template slot="text-left">{{ $t("common.disabled") }}</template>
+            <template slot="text-right">{{ $t("common.enabled") }}</template>
+          </NsToggle>
+          <div class="helper-text">
+            {{ $t("settings.nfs_enabled_helper") }}
+          </div>
+        </div>
+
+        <!-- External Kubernetes API (:6443 via NS8 firewall) -->
+        <div class="form-field">
+          <NsToggle
+            v-model="externalApiEnabled"
+            value="externalApiEnabled"
+            :label="$t('settings.external_api_enabled_label')"
+            :disabled="loading.configureModule"
+          >
+            <template slot="text-left">{{ $t("common.disabled") }}</template>
+            <template slot="text-right">{{ $t("common.enabled") }}</template>
+          </NsToggle>
+          <div class="helper-text">
+            {{ $t("settings.external_api_enabled_helper") }}
+          </div>
+          <NsInlineNotification
+            v-if="externalApiEnabled"
+            kind="warning"
+            :title="$t('settings.external_api_warning_title')"
+            :description="$t('settings.external_api_warning_description')"
+            :showCloseButton="false"
+            class="mg-top-sm"
+          />
+        </div>
+
+        <!-- Submit -->
+        <div class="mg-top-lg">
+          <NsButton
+            kind="primary"
+            type="submit"
+            :icon="Save20"
+            :loading="loading.configureModule"
+            :disabled="loading.configureModule"
+          >
+            {{ $t("settings.save") }}
+          </NsButton>
+        </div>
+      </form>
+    </div>
+  </div>
+</template>
+
+<script>
+import { mapState, mapMutations } from "vuex";
+import { TaskService, UtilService, PageTitleService } from "@nethserver/ns8-ui-lib";
+import to from "@/utils/to";
+
+import Save20 from "@carbon/icons-vue/es/save/20";
+import BareMetalServer20 from "@carbon/icons-vue/es/bare-metal-server/20";
+import ArrowRight20 from "@carbon/icons-vue/es/arrow--right/20";
+
+const FQDN_REGEX = /^(?=.{1,253}$)(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,63}$/;
+
+export default {
+  name: "Settings",
+  components: {
+    BareMetalServer20,
+  },
+  mixins: [TaskService, UtilService, PageTitleService],
+  pageTitle() {
+    return `${this.$t("settings.title")} - ${this.appName}`;
+  },
+  data() {
+    return {
+      Save20,
+      ArrowRight20,
+      role: "server",
+      configured: false,
+      host: "",
+      appsDomain: "",
+      appsDomainCustomized: false,
+      letsEncrypt: true,
+      http2https: true,
+      userDomain: "",
+      adminGroup: "domain admins",
+      nfsEnabled: false,
+      externalApiEnabled: false,
+      serverModuleId: "",
+      serverUrl: "",
+      wgIp: "",
+      userDomains: [],
+      successMessage: "",
+      loading: {
+        getConfiguration: false,
+        listUserDomains: false,
+        configureModule: false,
+      },
+      error: {
+        getConfiguration: "",
+        listUserDomains: "",
+        configureModule: "",
+        host: "",
+        apps_domain: "",
+        admin_group: "",
+      },
+    };
+  },
+  computed: {
+    ...mapState(["instanceName", "core", "appName"]),
+    defaultAppsDomainPlaceholder() {
+      return this.host ? `apps.${this.host}` : "apps.okd.example.com";
+    },
+    effectiveAppsDomain() {
+      return this.appsDomain || this.defaultAppsDomainPlaceholder;
+    },
+  },
+  created() {
+    if (this.core && this.instanceName) {
+      this.getConfiguration();
+      this.listUserDomains();
+    }
+  },
+  methods: {
+    ...mapMutations(["setModuleConfigMetaInStore"]),
+    openControlPlane() {
+      if (this.core && this.serverModuleId) {
+        this.goToAppPage(this.serverModuleId, "settings");
+      }
+    },
+    onHostInput() {
+      this.error.host = "";
+      if (!this.appsDomainCustomized) {
+        this.appsDomain = this.host ? `apps.${this.host}` : "";
+      }
+    },
+    async getConfiguration() {
+      this.loading.getConfiguration = true;
+      this.error.getConfiguration = "";
+      const taskAction = "get-configuration";
+      const eventId = this.getUuid();
+
+      this.core.$root.$once(
+        `${taskAction}-aborted-${eventId}`,
+        this.getConfigurationAborted
+      );
+      this.core.$root.$once(
+        `${taskAction}-completed-${eventId}`,
+        this.getConfigurationCompleted
+      );
+
+      const [err] = await to(
+        this.createModuleTaskForApp(this.instanceName, {
+          action: taskAction,
+          extra: {
+            title: this.$t("action." + taskAction),
+            isNotificationHidden: true,
+            eventId,
+          },
+        })
+      );
+
+      if (err) {
+        console.error(`Error creating task ${taskAction}`, err);
+        this.error.getConfiguration = this.getErrorMessage(err);
+        this.createErrorNotificationForApp(
+          err,
+          this.$t("task.cannot_create_task", { action: taskAction })
+        );
+        this.loading.getConfiguration = false;
+      }
+    },
+    getConfigurationAborted(taskResult, taskContext) {
+      console.error(`${taskContext.action} aborted`, taskResult);
+      this.error.getConfiguration = this.$t("error.cannot_retrieve_module_info");
+      this.loading.getConfiguration = false;
+    },
+    getConfigurationCompleted(taskContext, taskResult) {
+      const cfg = (taskResult && taskResult.output) || {};
+      this.role = cfg.role || "server";
+      this.configured = Boolean(cfg.configured);
+      this.host = cfg.host || "";
+      this.appsDomain = cfg.apps_domain || (this.host ? `apps.${this.host}` : "");
+      this.appsDomainCustomized = Boolean(
+        cfg.apps_domain && this.host && cfg.apps_domain !== `apps.${this.host}`
+      );
+      this.letsEncrypt =
+        typeof cfg.lets_encrypt === "boolean" ? cfg.lets_encrypt : true;
+      this.http2https =
+        typeof cfg.http2https === "boolean" ? cfg.http2https : true;
+      this.userDomain = cfg.user_domain || "";
+      this.adminGroup = cfg.admin_group || "domain admins";
+      this.nfsEnabled = Boolean(cfg.nfs_enabled);
+      this.externalApiEnabled = Boolean(cfg.external_api_enabled);
+      this.serverModuleId = cfg.server_module_id || "";
+      this.serverUrl = cfg.server_url || "";
+      this.wgIp = cfg.wg_ip || "";
+
+      this.setModuleConfigMetaInStore({
+        role: this.role,
+        configured: this.configured,
+        server_module_id: this.serverModuleId,
+      });
+
+      this.loading.getConfiguration = false;
+    },
+    async listUserDomains() {
+      this.loading.listUserDomains = true;
+      this.error.listUserDomains = "";
+      const taskAction = "list-user-domains";
+      const eventId = this.getUuid();
+
+      this.core.$root.$once(
+        `${taskAction}-aborted-${eventId}`,
+        this.listUserDomainsAborted
+      );
+      this.core.$root.$once(
+        `${taskAction}-completed-${eventId}`,
+        this.listUserDomainsCompleted
+      );
+
+      const [err] = await to(
+        this.createClusterTaskForApp({
+          action: taskAction,
+          extra: {
+            title: this.$t("action." + taskAction),
+            isNotificationHidden: true,
+            eventId,
+          },
+        })
+      );
+
+      if (err) {
+        console.error(`Error creating task ${taskAction}`, err);
+        this.error.listUserDomains = this.getErrorMessage(err);
+        this.loading.listUserDomains = false;
+      }
+    },
+    listUserDomainsAborted(taskResult, taskContext) {
+      console.error(`${taskContext.action} aborted`, taskResult);
+      this.error.listUserDomains = this.$t("error.cannot_retrieve_user_domains");
+      this.loading.listUserDomains = false;
+    },
+    listUserDomainsCompleted(taskContext, taskResult) {
+      const output = (taskResult && taskResult.output) || {};
+      this.userDomains = Array.isArray(output.domains) ? output.domains : [];
+      this.loading.listUserDomains = false;
+    },
+    validateConfigureModule() {
+      this.clearErrors();
+      let isValid = true;
+
+      if (!this.host) {
+        this.error.host = this.$t("common.required");
+        isValid = false;
+      } else if (!FQDN_REGEX.test(this.host)) {
+        this.error.host = this.$t("error.invalid_hostname");
+        isValid = false;
+      }
+
+      const finalAppsDomain = this.appsDomain || (this.host ? `apps.${this.host}` : "");
+      if (!finalAppsDomain) {
+        this.error.apps_domain = this.$t("common.required");
+        isValid = false;
+      } else if (!FQDN_REGEX.test(finalAppsDomain)) {
+        this.error.apps_domain = this.$t("error.invalid_hostname");
+        isValid = false;
+      }
+
+      if (this.userDomain && !this.adminGroup) {
+        this.error.admin_group = this.$t("common.required");
+        isValid = false;
+      }
+
+      return isValid;
+    },
+    async configureModule() {
+      this.successMessage = "";
+      if (!this.validateConfigureModule()) {
+        return;
+      }
+
+      this.loading.configureModule = true;
+      this.error.configureModule = "";
+      const taskAction = "configure-module";
+      const eventId = this.getUuid();
+
+      this.core.$root.$once(
+        `${taskAction}-aborted-${eventId}`,
+        this.configureModuleAborted
+      );
+      this.core.$root.$once(
+        `${taskAction}-validation-failed-${eventId}`,
+        this.configureModuleValidationFailed
+      );
+      this.core.$root.$once(
+        `${taskAction}-completed-${eventId}`,
+        this.configureModuleCompleted
+      );
+
+      const payload = {
+        role: "server",
+        host: this.host.toLowerCase(),
+        apps_domain: (this.appsDomain || `apps.${this.host}`).toLowerCase(),
+        lets_encrypt: Boolean(this.letsEncrypt),
+        http2https: Boolean(this.http2https),
+        user_domain: this.userDomain || "",
+        admin_group: this.adminGroup || "domain admins",
+        nfs_enabled: Boolean(this.nfsEnabled),
+        external_api_enabled: Boolean(this.externalApiEnabled),
+      };
+
+      const [err] = await to(
+        this.createModuleTaskForApp(this.instanceName, {
+          action: taskAction,
+          data: payload,
+          extra: {
+            title: this.$t("action." + taskAction),
+            description: this.$t("settings.configuring_okd", {
+              host: payload.host,
+            }),
+            eventId,
+          },
+        })
+      );
+
+      if (err) {
+        console.error(`Error creating task ${taskAction}`, err);
+        this.error.configureModule = this.getErrorMessage(err);
+        this.createErrorNotificationForApp(
+          err,
+          this.$t("task.cannot_create_task", { action: taskAction })
+        );
+        this.loading.configureModule = false;
+      }
+    },
+    configureModuleValidationFailed(validationErrors) {
+      this.loading.configureModule = false;
+      const errors = Array.isArray(validationErrors) ? validationErrors : [];
+      let focusAlreadySet = false;
+
+      errors.forEach((validationError) => {
+        const param = validationError.parameter || validationError.field;
+        const errCode = validationError.error || "invalid";
+        const i18nKey = `error.${errCode}`;
+        const message = this.$te(i18nKey)
+          ? this.$t(i18nKey)
+          : this.$t("error.validation_failed");
+
+        if (param && Object.prototype.hasOwnProperty.call(this.error, param)) {
+          this.error[param] = message;
+          if (!focusAlreadySet && this.$refs[param]) {
+            this.focusElement(param);
+            focusAlreadySet = true;
+          }
+        } else {
+          this.error.configureModule = message;
+        }
+      });
+    },
+    configureModuleAborted(taskResult, taskContext) {
+      console.error(`${taskContext.action} aborted`, taskResult);
+      this.error.configureModule =
+        (taskResult && taskResult.error) ||
+        this.$t("error.configure_module_failed");
+      this.loading.configureModule = false;
+    },
+    configureModuleCompleted() {
+      this.loading.configureModule = false;
+      this.configured = true;
+      this.setModuleConfigMetaInStore({
+        role: "server",
+        configured: true,
+        server_module_id: "",
+      });
+      this.successMessage = this.$t("settings.save_success");
+      this.createNotificationForApp({
+        title: this.$t("settings.save_success_title"),
+        description: this.$t("settings.save_success"),
+        type: "success",
+      });
+      this.getConfiguration();
+    },
+  },
+};
+</script>

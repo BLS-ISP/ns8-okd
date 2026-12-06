@@ -1,0 +1,30 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.coverage
+htmlcov/
+*.egg-info/
+.venv/
+venv/
+
+# Node / UI
+ui/node_modules/
+ui/dist/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# Robot Framework E2E outputs
+log.html
+output.xml
+report.html
+
+# Build & local artifacts
+*.tar
+*.tar.gz
+.env
+.env.*
+.DS_Store
+Thumbs.db

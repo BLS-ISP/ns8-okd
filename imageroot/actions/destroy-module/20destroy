@@ -1,0 +1,122 @@
+#!/usr/bin/env python3
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+_PYPKG = Path(__file__).resolve().parents[2] / "pypkg"
+if _PYPKG.is_dir():
+    sys.path.insert(0, str(_PYPKG))
+elif os.environ.get("AGENT_INSTALL_DIR"):
+    sys.path.insert(0, str(Path(os.environ["AGENT_INSTALL_DIR"]) / "pypkg"))
+
+import agent  # noqa: E402
+import agent.tasks  # noqa: E402
+from okd.systemd import stop_and_remove_services  # noqa: E402
+from okd.traefik import route_instance_names  # noqa: E402
+
+
+def _remove_podman_containers(module_id: str) -> None:
+    known_names = [
+        f"{module_id}-k3s",
+        f"{module_id}-dex",
+        f"{module_id}-console",
+        f"{module_id}-nfs",
+    ]
+    subprocess.run(
+        ["podman", "rm", "-f", "--ignore", *known_names],
+        check=False,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+
+    # Also clean up any remaining containers prefixed with `${module_id}-`
+    listed = subprocess.run(
+        ["podman", "ps", "-a", "--filter", f"name=^{module_id}-", "--format", "{{.ID}}"],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    extra_ids = [line.strip() for line in listed.stdout.splitlines() if line.strip()]
+    if extra_ids:
+        subprocess.run(
+            ["podman", "rm", "-f", "--ignore", *extra_ids],
+            check=False,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+
+
+def _delete_traefik_routes(module_id: str) -> None:
+    try:
+        traefik_id = None
+        resolver = getattr(agent, "resolve_agent_id", None)
+        if callable(resolver):
+            try:
+                traefik_id = resolver("traefik@node")
+            except Exception:
+                traefik_id = None
+        if not traefik_id:
+            node_id = os.environ.get("NODE_ID", "1")
+            rdb = agent.redis_connect()
+            raw = rdb.get(f"node/{node_id}/default_instance/traefik")
+            if isinstance(raw, bytes):
+                raw = raw.decode("utf-8")
+            if raw:
+                raw_s = str(raw).strip()
+                traefik_id = raw_s if raw_s.startswith("module/") else f"module/{raw_s}"
+        if not traefik_id:
+            return
+
+        for instance in route_instance_names(module_id):
+            response = agent.tasks.run(
+                agent_id=str(traefik_id),
+                action="delete-route",
+                data={"instance": instance},
+            )
+            if response.get("exit_code", 0) != 0:
+                print(
+                    f"Notice: delete-route for {instance} returned exit_code={response.get('exit_code')}",
+                    file=sys.stderr,
+                )
+    except Exception as exc:
+        print(f"Warning: Traefik route cleanup encountered an error: {exc}", file=sys.stderr)
+
+
+def _close_firewall_rule(module_id: str) -> None:
+    if os.environ.get("OKD_EXTERNAL_API_ENABLED", "false").strip().lower() != "true":
+        return
+    node_id = os.environ.get("NODE_ID", "1")
+    try:
+        response = agent.tasks.run(
+            agent_id=f"node/{node_id}",
+            action="remove-service",
+            data={"service": f"{module_id}-k8s-api"},
+        )
+        if response.get("exit_code", 0) != 0:
+            print(
+                f"Notice: firewall remove-service returned exit_code={response.get('exit_code')}",
+                file=sys.stderr,
+            )
+    except Exception as exc:
+        print(f"Warning: firewall cleanup encountered an error: {exc}", file=sys.stderr)
+
+
+def main() -> None:
+    module_id = os.environ["MODULE_ID"]
+    role = os.environ.get("OKD_ROLE", "server").strip().lower()
+
+    stop_and_remove_services(module_id=module_id)
+    _remove_podman_containers(module_id)
+
+    if role == "server":
+        _delete_traefik_routes(module_id)
+        _close_firewall_rule(module_id)
+
+
+if __name__ == "__main__":
+    main()

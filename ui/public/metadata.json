@@ -1,0 +1,27 @@
+{
+  "name": "OKD",
+  "upstream_name": "OKD / k3s",
+  "description": {
+    "en": "Lightweight containerized Kubernetes (k3s) with the OKD Web Console, OLM OperatorHub, Helm, and 1-click multi-node scaling over NethServer 8 WireGuard.",
+    "de": "Leichtgewichtiges containerisiertes Kubernetes (k3s) mit echter OKD Web Console, OLM OperatorHub, Helm und 1-Klick-Multi-Node-Erweiterung über NethServer 8 WireGuard."
+  },
+  "categories": [
+    "development",
+    "system_administration"
+  ],
+  "authors": [
+    {
+      "name": "BLS-ISP",
+      "email": "info@bls-isp.de"
+    }
+  ],
+  "docs": {
+    "documentation_url": "https://github.com/BLS-ISP/ns8-okd/blob/main/docs/user-guide.md",
+    "bug_url": "https://github.com/BLS-ISP/ns8-okd/issues",
+    "code_url": "https://github.com/BLS-ISP/ns8-okd",
+    "terms_url": "https://github.com/BLS-ISP/ns8-okd/blob/main/LICENSE",
+    "relnotes_url": "https://github.com/BLS-ISP/ns8-okd/releases"
+  },
+  "source": "ghcr.io/bls-isp/okd",
+  "license": "GPL-3.0-or-later"
+}

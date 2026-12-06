@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Pull all OCI container images declared in org.nethserver.images (*_IMAGE / IMAGE_*)
+declare -A seen_images=()
+images_to_pull=()
+
+add_image() {
+    local img="$1"
+    if [[ -n "${img}" && -z "${seen_images[${img}]:-}" ]]; then
+        seen_images["${img}"]=1
+        images_to_pull+=("${img}")
+    fi
+}
+
+# Explicit NS8-exported image vars matching org.nethserver.images
+for var_name in K3S_IMAGE ORIGIN_CONSOLE_IMAGE DEX_IMAGE NFS_GANESHA_IMAGE; do
+    if [[ -n "${!var_name:-}" ]]; then
+        add_image "${!var_name}"
+    fi
+done
+
+# Also catch any additional *_IMAGE or IMAGE_* variables exported by NS8
+while IFS='=' read -r name value; do
+    case "${name}" in
+        IMAGE_ID|IMAGE_URL|IMAGE_DIGEST|IMAGE_REPOPATH)
+            continue
+            ;;
+        *_IMAGE|IMAGE_*)
+            add_image "${value}"
+            ;;
+    esac
+done < <(env | sort)
+
+if [[ "${#images_to_pull[@]}" -eq 0 ]]; then
+    # Fallback to pinned default images if env vars were not populated
+    add_image "docker.io/rancher/k3s:v1.31.4-k3s1"
+    add_image "quay.io/openshift/origin-console:4.17"
+    add_image "ghcr.io/dexidp/dex:v2.41.1"
+    add_image "quay.io/nfs-ganesha/nfs-ganesha:v5.9"
+fi
+
+for image in "${images_to_pull[@]}"; do
+    echo "Pulling container image: ${image}" >&2
+    podman pull "${image}"
+done

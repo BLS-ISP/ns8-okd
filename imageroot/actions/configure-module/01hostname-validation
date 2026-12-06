@@ -1,0 +1,112 @@
+#!/usr/bin/env python3
+from __future__ import annotations
+
+import json
+import os
+import sys
+from pathlib import Path
+
+_PYPKG = Path(__file__).resolve().parents[2] / "pypkg"
+if _PYPKG.is_dir():
+    sys.path.insert(0, str(_PYPKG))
+elif os.environ.get("AGENT_INSTALL_DIR"):
+    sys.path.insert(0, str(Path(os.environ["AGENT_INSTALL_DIR"]) / "pypkg"))
+
+import agent  # noqa: E402
+from okd.traefik import validate_hostname  # noqa: E402
+
+
+def _fail(errors: list[dict[str, str]]) -> None:
+    agent.set_status("validation-failed")
+    json.dump(errors, sys.stdout)
+    sys.exit(2)
+
+
+def main() -> None:
+    request = json.load(sys.stdin)
+    role = str(request.get("role") or os.environ.get("OKD_ROLE", "server")).strip().lower()
+
+    if role not in ("server", "agent"):
+        _fail(
+            [
+                {
+                    "field": "role",
+                    "parameter": "role",
+                    "value": role,
+                    "error": "invalid_role",
+                }
+            ]
+        )
+
+    if role == "agent":
+        errors: list[dict[str, str]] = []
+        server_url = str(request.get("server_url") or "").strip()
+        join_token = str(request.get("join_token") or "").strip()
+        if not server_url or not server_url.startswith("https://"):
+            errors.append(
+                {
+                    "field": "server_url",
+                    "parameter": "server_url",
+                    "value": server_url,
+                    "error": "invalid_server_url",
+                }
+            )
+        if not join_token:
+            errors.append(
+                {
+                    "field": "join_token",
+                    "parameter": "join_token",
+                    "value": "",
+                    "error": "join_token_required",
+                }
+            )
+        if errors:
+            _fail(errors)
+        return
+
+    # role == "server"
+    host = str(request.get("host") or "").strip().lower()
+    host_err = validate_hostname(host)
+    if host_err:
+        _fail(
+            [
+                {
+                    "field": "host",
+                    "parameter": "host",
+                    "value": host,
+                    "error": host_err,
+                }
+            ]
+        )
+
+    apps_domain_raw = str(request.get("apps_domain") or "").strip().lower()
+    apps_domain = apps_domain_raw or f"apps.{host}"
+    apps_err = validate_hostname(apps_domain)
+    if apps_err:
+        _fail(
+            [
+                {
+                    "field": "apps_domain",
+                    "parameter": "apps_domain",
+                    "value": apps_domain,
+                    "error": apps_err,
+                }
+            ]
+        )
+
+    prev_host = os.environ.get("OKD_HOST", "").strip().lower()
+    if host != prev_host and agent.http_route_in_use(domain=host):
+        _fail(
+            [
+                {
+                    "field": "host",
+                    "parameter": "host",
+                    "value": host,
+                    "error": "host_in_use",
+                }
+            ]
+        )
+
+
+if __name__ == "__main__":
+    main()

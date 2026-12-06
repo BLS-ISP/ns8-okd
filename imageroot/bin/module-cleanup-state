@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ -n "${MODULE_ID:-}" && -d "/var/lib/nethserver/${MODULE_ID}/state" ]]; then
+    STATE_DIR="/var/lib/nethserver/${MODULE_ID}/state"
+elif [[ -d "./state" ]]; then
+    STATE_DIR="./state"
+else
+    STATE_DIR="."
+fi
+
+BACKUP_DIR="${STATE_DIR}/backup"
+if [[ -d "${BACKUP_DIR}" ]]; then
+    rm -rf -- "${BACKUP_DIR:?}/"*
+fi

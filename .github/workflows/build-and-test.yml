@@ -1,0 +1,228 @@
+name: Build and Test
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  unit-and-static:
+    name: Python Unit Tests, i18n & Static Checks
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Python test dependencies
+        run: |
+          python3 -m pip install --upgrade pip
+          python3 -m pip install pytest pytest-cov pyyaml bcrypt
+
+      - name: Run pytest unit tests with coverage gate
+        run: |
+          python3 -m pytest tests/unit -v --cov=imageroot/pypkg/okd --cov-report=term-missing --cov-fail-under=85
+
+      - name: Compile-check all Python scripts in imageroot
+        run: |
+          python3 - <<'EOF'
+          import os, pathlib, py_compile, tempfile
+
+          root = pathlib.Path("imageroot")
+          checked = 0
+          with tempfile.TemporaryDirectory() as td:
+              for path in sorted(root.rglob("*")):
+                  if not path.is_file() or "__pycache__" in path.parts or path.suffix == ".pyc":
+                      continue
+                  if path.suffix == ".py":
+                      py_compile.compile(str(path), cfile=os.path.join(td, f"{checked}.pyc"), doraise=True)
+                      checked += 1
+                  else:
+                      first_line = path.read_bytes().splitlines()[:1]
+                      if first_line and b"python3" in first_line[0]:
+                          py_compile.compile(str(path), cfile=os.path.join(td, f"{checked}.pyc"), doraise=True)
+                          checked += 1
+          print(f"Compiled {checked} Python files successfully.")
+          EOF
+
+      - name: Verify i18n parity and NS8 UI rules
+        run: python3 tests/check_i18n.py
+
+      - name: Run shellcheck on shell scripts
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y shellcheck
+          shell_files=(build-images.sh)
+          while IFS= read -r -d '' file; do
+            if head -n 1 "$file" | grep -Eq '^#!.*(ba)?sh'; then
+              shell_files+=("$file")
+            fi
+          done < <(find imageroot/bin imageroot/update-module.d imageroot/actions -type f -print0 2>/dev/null)
+          echo "Linting shell scripts: ${shell_files[*]}"
+          shellcheck "${shell_files[@]}"
+
+      - name: Check LF line endings and NS8 architectural invariants
+        run: |
+          python3 - <<'EOF'
+          import pathlib, sys
+
+          errors = []
+
+          # 1. Zero CRLF in imageroot/** and *.sh
+          for path in list(pathlib.Path("imageroot").rglob("*")) + [pathlib.Path("build-images.sh")]:
+              if path.is_file() and "__pycache__" not in path.parts and path.suffix != ".pyc":
+                  data = path.read_bytes()
+                  if b"\r" in data:
+                      errors.append(f"CRLF detected in {path}")
+
+          # 2. Never override NS8 core get-status
+          if pathlib.Path("imageroot/actions/get-status").exists():
+              errors.append("Forbidden path exists: imageroot/actions/get-status")
+
+          # 3. Never use --pull=always in imageroot
+          for path in pathlib.Path("imageroot").rglob("*"):
+              if path.is_file() and "__pycache__" not in path.parts and path.suffix != ".pyc":
+                  text = path.read_text(encoding="utf-8", errors="ignore")
+                  if "--pull=always" in text:
+                      errors.append(f"Forbidden --pull=always found in {path}")
+
+          if errors:
+              for err in errors:
+                  print(f"ERROR: {err}", file=sys.stderr)
+              sys.exit(1)
+          print("All LF and NS8 architectural invariant checks passed.")
+          EOF
+
+  ui-lint-and-build:
+    name: Cockpit UI Lint & Build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install UI dependencies
+        working-directory: ui
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci
+          elif [ -f yarn.lock ]; then
+            yarn install --frozen-lockfile
+          else
+            npm install
+          fi
+
+      - name: Lint UI
+        working-directory: ui
+        run: npm run lint --if-present
+
+      - name: Build UI
+        working-directory: ui
+        run: npm run build
+
+      - name: Upload ui/dist artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ui-dist
+          path: ui/dist
+          if-no-files-found: error
+
+  build-image:
+    name: Build NS8 Module Image
+    needs:
+      - unit-and-static
+      - ui-lint-and-build
+    runs-on: ubuntu-latest
+    env:
+      CONTAINER_ENGINE: docker
+      BUILDX_NO_DEFAULT_ATTESTATIONS: "1"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download ui/dist artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: ui-dist
+          path: ui/dist
+
+      - name: Build NS8 module image via build-images.sh
+        id: build
+        env:
+          SKIP_UI_BUILD: "1"
+        run: |
+          OWNER="$(printf '%s' "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')"
+          echo "image_name=ghcr.io/${OWNER}/okd" >> "${GITHUB_OUTPUT}"
+          chmod +x ./build-images.sh
+          REPOBASE="ghcr.io/${OWNER}" ./build-images.sh
+
+      - name: Verify NS8 & OCI labels on built image
+        env:
+          IMAGE_NAME: ${{ steps.build.outputs.image_name }}
+        run: |
+          docker inspect "${IMAGE_NAME}" > inspect.json
+          python3 - <<'EOF'
+          import json, sys
+
+          data = json.load(open("inspect.json", encoding="utf-8"))
+          labels = (data[0].get("Config") or {}).get("Labels") or {}
+          expected = {
+              "org.opencontainers.image.source": "https://github.com/BLS-ISP/ns8-okd",
+              "org.opencontainers.image.title": "NethServer 8 OKD Module",
+              "org.opencontainers.image.vendor": "BLS-ISP",
+              "org.opencontainers.image.licenses": "GPL-3.0-or-later",
+              "org.nethserver.name": "okd",
+              "org.nethserver.rootfull": "1",
+              "org.nethserver.max-per-node": "1",
+              "org.nethserver.min-core": "3.0.0",
+              "org.nethserver.tcp-ports-demand": "5",
+              "org.nethserver.authorizations": "traefik@any:routeadm node:fwadm cluster:accountconsumer",
+              "org.nethserver.images": (
+                  "docker.io/rancher/k3s:v1.31.4-k3s1 "
+                  "quay.io/openshift/origin-console:4.17 "
+                  "ghcr.io/dexidp/dex:v2.41.1 "
+                  "quay.io/nfs-ganesha/nfs-ganesha:v5.9"
+              ),
+          }
+          for key, value in expected.items():
+              actual = labels.get(key)
+              if actual != value:
+                  print(f"Label mismatch for {key}: expected={value!r}, actual={actual!r}", file=sys.stderr)
+                  sys.exit(1)
+          print("All NS8 and OCI labels verified successfully.")
+          EOF
+
+      - name: Log in to GitHub Container Registry
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Push NS8 module image to GHCR
+        if: github.event_name != 'pull_request'
+        env:
+          IMAGE_NAME: ${{ steps.build.outputs.image_name }}
+        run: |
+          SHORT_SHA="${GITHUB_SHA::7}"
+          docker tag "${IMAGE_NAME}" "${IMAGE_NAME}:sha-${SHORT_SHA}"
+          docker push "${IMAGE_NAME}:sha-${SHORT_SHA}"
+          if [[ "${GITHUB_REF_NAME}" == "main" ]]; then
+            docker tag "${IMAGE_NAME}" "${IMAGE_NAME}:latest"
+            docker push "${IMAGE_NAME}:latest"
+          fi

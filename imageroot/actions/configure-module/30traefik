@@ -1,0 +1,96 @@
+#!/usr/bin/env python3
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+
+_PYPKG = Path(__file__).resolve().parents[2] / "pypkg"
+if _PYPKG.is_dir():
+    sys.path.insert(0, str(_PYPKG))
+elif os.environ.get("AGENT_INSTALL_DIR"):
+    sys.path.insert(0, str(Path(os.environ["AGENT_INSTALL_DIR"]) / "pypkg"))
+
+import agent  # noqa: E402
+import agent.tasks  # noqa: E402
+from okd.traefik import (  # noqa: E402
+    build_apps_wildcard_route,
+    build_console_route,
+    build_dex_route,
+)
+
+
+def _resolve_traefik_agent_id() -> str:
+    resolver = getattr(agent, "resolve_agent_id", None)
+    if callable(resolver):
+        try:
+            traefik_id = resolver("traefik@node")
+            if traefik_id:
+                return str(traefik_id)
+        except Exception:
+            pass
+    node_id = os.environ.get("NODE_ID", "1")
+    rdb = agent.redis_connect()
+    raw = rdb.get(f"node/{node_id}/default_instance/traefik")
+    if isinstance(raw, bytes):
+        raw = raw.decode("utf-8")
+    if raw:
+        raw_s = str(raw).strip()
+        return raw_s if raw_s.startswith("module/") else f"module/{raw_s}"
+    raise RuntimeError("Could not resolve default traefik@node agent ID")
+
+
+def main() -> None:
+    role = os.environ.get("OKD_ROLE", "server").strip().lower()
+    if role != "server":
+        return
+
+    module_id = os.environ["MODULE_ID"]
+    host = os.environ["OKD_HOST"].strip().lower()
+    apps_domain = (os.environ.get("OKD_APPS_DOMAIN") or "").strip().lower() or f"apps.{host}"
+    lets_encrypt = os.environ.get("OKD_LETS_ENCRYPT", "true").strip().lower() == "true"
+    http2https = os.environ.get("OKD_HTTP2HTTPS", "true").strip().lower() == "true"
+
+    console_port = int(os.environ["TCP_PORT_CONSOLE"])
+    dex_port = int(os.environ["TCP_PORT_DEX"])
+    ingress_port = int(os.environ["TCP_PORT_INGRESS_HTTP"])
+
+    traefik_id = _resolve_traefik_agent_id()
+
+    routes = [
+        build_console_route(
+            module_id=module_id,
+            host=host,
+            console_port=console_port,
+            lets_encrypt=lets_encrypt,
+            http2https=http2https,
+        ),
+        build_dex_route(
+            module_id=module_id,
+            host=host,
+            dex_port=dex_port,
+            lets_encrypt=lets_encrypt,
+            http2https=http2https,
+        ),
+        build_apps_wildcard_route(
+            module_id=module_id,
+            apps_domain=apps_domain,
+            ingress_port=ingress_port,
+            http2https=http2https,
+        ),
+    ]
+
+    for route_data in routes:
+        response = agent.tasks.run(
+            agent_id=traefik_id,
+            action="set-route",
+            data=route_data,
+        )
+        agent.assert_exp(
+            response["exit_code"] == 0,
+            f"Traefik set-route failed for {route_data.get('instance')}: {response}",
+        )
+
+
+if __name__ == "__main__":
+    main()

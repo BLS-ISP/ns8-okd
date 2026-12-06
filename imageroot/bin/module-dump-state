@@ -1,0 +1,63 @@
+#!/usr/bin/env python3
+from __future__ import annotations
+
+import os
+import sqlite3
+import sys
+from pathlib import Path
+
+_PYPKG = Path(__file__).resolve().parents[1] / "pypkg"
+if _PYPKG.is_dir():
+    sys.path.insert(0, str(_PYPKG))
+elif os.environ.get("AGENT_INSTALL_DIR"):
+    sys.path.insert(0, str(Path(os.environ["AGENT_INSTALL_DIR"]) / "pypkg"))
+
+
+def _resolve_state_dir() -> Path:
+    module_id = os.environ.get("MODULE_ID", "").strip()
+    if module_id:
+        try:
+            from okd.config import get_state_dir
+
+            candidate = get_state_dir(module_id)
+            if candidate.is_dir():
+                return candidate
+        except Exception:
+            candidate = Path(f"/var/lib/nethserver/{module_id}/state")
+            if candidate.is_dir():
+                return candidate
+
+    cwd = Path.cwd()
+    if (cwd / "state" / "k3s").is_dir():
+        return cwd / "state"
+    return cwd
+
+
+def main() -> None:
+    state_dir = _resolve_state_dir()
+    src_db = state_dir / "k3s" / "server" / "db" / "state.db"
+    if not src_db.is_file():
+        return
+
+    backup_dir = state_dir / "backup"
+    backup_dir.mkdir(parents=True, exist_ok=True)
+    tmp_db = backup_dir / "k3s-state.db.tmp"
+    final_db = backup_dir / "k3s-state.db"
+
+    if tmp_db.exists():
+        tmp_db.unlink()
+
+    src_conn = sqlite3.connect(f"file:{src_db}?mode=ro", uri=True)
+    dst_conn = sqlite3.connect(str(tmp_db))
+    try:
+        src_conn.backup(dst_conn)
+    finally:
+        dst_conn.close()
+        src_conn.close()
+
+    os.chmod(tmp_db, 0o600)
+    os.replace(tmp_db, final_db)
+
+
+if __name__ == "__main__":
+    main()

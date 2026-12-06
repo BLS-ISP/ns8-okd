@@ -1,0 +1,54 @@
+#!/usr/bin/env python3
+from __future__ import annotations
+
+import json
+import os
+import sys
+
+
+def _as_bool(env_key: str, default: bool = False) -> bool:
+    raw = os.environ.get(env_key)
+    if raw is None:
+        return default
+    return raw.strip().lower() in ("1", "true", "yes", "on")
+
+
+def main() -> None:
+    role = os.environ.get("OKD_ROLE", "server").strip().lower()
+    configured = _as_bool("OKD_CONFIGURED", False)
+    host = os.environ.get("OKD_HOST", "").strip().lower()
+    apps_domain = os.environ.get("OKD_APPS_DOMAIN", "").strip().lower()
+    if not apps_domain and host:
+        apps_domain = f"apps.{host}"
+
+    wg_ip = os.environ.get("WG_IP", "").strip()
+    server_url = os.environ.get("OKD_SERVER_URL", "").strip()
+    if not server_url and role == "server" and wg_ip:
+        server_url = f"https://{wg_ip}:6443"
+
+    # Security rule: NEVER include K3S_TOKEN, DEX_CLIENT_SECRET,
+    # LOCAL_ADMIN_PASSWORD, or LOCAL_ADMIN_HASH in get-configuration output.
+    config = {
+        "role": role,
+        "configured": configured,
+        "host": host,
+        "apps_domain": apps_domain,
+        "lets_encrypt": _as_bool("OKD_LETS_ENCRYPT", True),
+        "http2https": _as_bool("OKD_HTTP2HTTPS", True),
+        "user_domain": os.environ.get("OKD_USER_DOMAIN", "").strip(),
+        "admin_group": os.environ.get("OKD_ADMIN_GROUP", "domain admins").strip(),
+        "nfs_enabled": _as_bool("OKD_NFS_ENABLED", False),
+        "external_api_enabled": _as_bool("OKD_EXTERNAL_API_ENABLED", False),
+        "server_module_id": os.environ.get("OKD_SERVER_MODULE_ID", "").strip(),
+        "server_url": server_url,
+        "local_admin_user": os.environ.get("LOCAL_ADMIN_USER", "admin").strip(),
+        "wg_ip": wg_ip,
+        "console_url": f"https://{host}" if host else "",
+        "apps_wildcard_url": f"https://*.{apps_domain}" if apps_domain else "",
+    }
+
+    json.dump(config, sys.stdout)
+
+
+if __name__ == "__main__":
+    main()

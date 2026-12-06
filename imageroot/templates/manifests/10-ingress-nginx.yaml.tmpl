@@ -1,0 +1,45 @@
+# Managed by ns8-okd — Cluster Ingress Controller bound strictly to 127.0.0.1
+apiVersion: helm.cattle.io/v1
+kind: HelmChart
+metadata:
+  name: ingress-nginx
+  namespace: kube-system
+spec:
+  repo: https://kubernetes.github.io/ingress-nginx
+  chart: ingress-nginx
+  version: "4.11.3"
+  targetNamespace: ingress-nginx
+  createNamespace: true
+  valuesContent: |-
+    controller:
+      kind: DaemonSet
+      hostNetwork: true
+      dnsPolicy: ClusterFirstWithHostNet
+      hostPort:
+        enabled: false
+      service:
+        enabled: false
+      ingressClassResource:
+        name: nginx
+        enabled: true
+        default: true
+      containerPort:
+        http: ${INGRESS_HTTP_PORT}
+      extraArgs:
+        bind-address: "127.0.0.1"
+        http-port: "${INGRESS_HTTP_PORT}"
+        https-port: "0"
+        enable-ssl-passthrough: "false"
+      config:
+        use-forwarded-headers: "true"
+        compute-full-forwarded-for: "true"
+        use-proxy-protocol: "false"
+      allowSnippetAnnotations: false
+      admissionWebhooks:
+        enabled: false
+      nodeSelector:
+        node-role.kubernetes.io/control-plane: "true"
+      tolerations:
+        - key: node-role.kubernetes.io/control-plane
+          operator: Exists
+          effect: NoSchedule

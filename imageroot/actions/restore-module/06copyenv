@@ -1,0 +1,121 @@
+#!/usr/bin/env python3
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import sys
+from pathlib import Path
+from typing import Any
+
+_PYPKG = Path(__file__).resolve().parents[2] / "pypkg"
+if _PYPKG.is_dir():
+    sys.path.insert(0, str(_PYPKG))
+elif os.environ.get("AGENT_INSTALL_DIR"):
+    sys.path.insert(0, str(Path(os.environ["AGENT_INSTALL_DIR"]) / "pypkg"))
+
+import agent  # noqa: E402
+from okd.config import get_state_dir  # noqa: E402
+
+_RESTORE_KEYS = (
+    "OKD_ROLE",
+    "OKD_CONFIGURED",
+    "OKD_HOST",
+    "OKD_APPS_DOMAIN",
+    "OKD_LETS_ENCRYPT",
+    "OKD_HTTP2HTTPS",
+    "OKD_USER_DOMAIN",
+    "OKD_ADMIN_GROUP",
+    "OKD_NFS_ENABLED",
+    "OKD_EXTERNAL_API_ENABLED",
+    "K3S_TOKEN",
+    "DEX_CLIENT_SECRET",
+    "LOCAL_ADMIN_USER",
+    "LOCAL_ADMIN_PASSWORD",
+    "LOCAL_ADMIN_HASH",
+)
+
+
+def _decode(value: bytes | str | None) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, bytes):
+        return value.decode("utf-8", errors="replace").strip()
+    return str(value).strip()
+
+
+def _detect_wg_ip(node_id: str) -> str:
+    try:
+        rdb = agent.redis_connect()
+        raw_ip = _decode(rdb.hget(f"node/{node_id}/vpn", "ip_address"))
+        if raw_ip:
+            return raw_ip.split("/", 1)[0]
+    except Exception as exc:
+        print(f"Warning: could not read WireGuard IP from Redis: {exc}", file=sys.stderr)
+    return os.environ.get("WG_IP", "").strip()
+
+
+def _parse_env_file(path: Path) -> dict[str, str]:
+    parsed: dict[str, str] = {}
+    if not path.is_file():
+        return parsed
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, val = line.split("=", 1)
+        parsed[key.strip()] = val.strip().strip('"').strip("'")
+    return parsed
+
+
+def _restore_k3s_sqlite_snapshot(state_dir: Path) -> None:
+    backup_db = state_dir / "backup" / "k3s-state.db"
+    if not backup_db.is_file():
+        return
+    target_dir = state_dir / "k3s" / "server" / "db"
+    target_dir.mkdir(parents=True, exist_ok=True)
+    target_db = target_dir / "state.db"
+    tmp_db = target_dir / "state.db.restore.tmp"
+    shutil.copy2(backup_db, tmp_db)
+    os.replace(tmp_db, target_db)
+    os.chmod(target_db, 0o600)
+
+
+def main() -> None:
+    raw_stdin = sys.stdin.read().strip()
+    request: dict[str, Any] = json.loads(raw_stdin) if raw_stdin else {}
+
+    module_id = os.environ["MODULE_ID"]
+    node_id = os.environ.get("NODE_ID", "1")
+    state_dir = get_state_dir(module_id)
+
+    orig_env: dict[str, str] = {}
+    if isinstance(request.get("original_environment"), dict):
+        orig_env = {str(k): str(v) for k, v in request["original_environment"].items()}
+    elif isinstance(request.get("environment"), dict):
+        orig_env = {str(k): str(v) for k, v in request["environment"].items()}
+    else:
+        orig_env = _parse_env_file(state_dir / "environment")
+
+    for key in _RESTORE_KEYS:
+        if key in orig_env:
+            agent.set_env(key, orig_env[key])
+
+    wg_ip = _detect_wg_ip(node_id)
+    agent.set_env("WG_IP", wg_ip)
+
+    role = orig_env.get("OKD_ROLE", os.environ.get("OKD_ROLE", "server")).strip().lower()
+    if role == "server":
+        host = orig_env.get("OKD_HOST", os.environ.get("OKD_HOST", "")).strip().lower()
+        agent.set_env("OKD_SERVER_MODULE_ID", module_id)
+        agent.set_env(
+            "OKD_SERVER_URL",
+            f"https://{wg_ip}:6443" if wg_ip else (f"https://{host}:6443" if host else ""),
+        )
+
+    _restore_k3s_sqlite_snapshot(state_dir)
+    agent.dump_env()
+
+
+if __name__ == "__main__":
+    main()

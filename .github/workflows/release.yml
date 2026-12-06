@@ -1,0 +1,265 @@
+name: Release NS8 Module
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v1.0.0 or v1.0.0-testing.1)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+  packages: write
+
+jobs:
+  release:
+    name: Build, Publish Image & NS8 Repository Metadata
+    runs-on: ubuntu-latest
+    env:
+      CONTAINER_ENGINE: docker
+      BUILDX_NO_DEFAULT_ATTESTATIONS: "1"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve release version and channel
+        id: meta
+        run: |
+          RAW_TAG="${{ inputs.tag || github.ref_name }}"
+          VERSION="${RAW_TAG#v}"
+          IS_PRERELEASE="false"
+          CHANNEL_TAG="latest"
+          if [[ "${VERSION}" == *-* ]]; then
+            IS_PRERELEASE="true"
+            CHANNEL_TAG="testing"
+          fi
+          OWNER="$(printf '%s' "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')"
+          echo "raw_tag=${RAW_TAG}" >> "${GITHUB_OUTPUT}"
+          echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
+          echo "is_prerelease=${IS_PRERELEASE}" >> "${GITHUB_OUTPUT}"
+          echo "channel_tag=${CHANNEL_TAG}" >> "${GITHUB_OUTPUT}"
+          echo "owner=${OWNER}" >> "${GITHUB_OUTPUT}"
+          echo "image_name=ghcr.io/${OWNER}/okd" >> "${GITHUB_OUTPUT}"
+
+      - name: Set up Python and run unit/i18n gates
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run Python unit tests and i18n verification
+        run: |
+          python3 -m pip install --upgrade pip
+          python3 -m pip install pytest pytest-cov pyyaml bcrypt
+          python3 -m pytest tests/unit -v --cov=imageroot/pypkg/okd --cov-fail-under=85
+          python3 tests/check_i18n.py
+
+      - name: Set up Node.js and build UI
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Lint and build Cockpit UI
+        working-directory: ui
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci
+          elif [ -f yarn.lock ]; then
+            yarn install --frozen-lockfile
+          else
+            npm install
+          fi
+          npm run lint --if-present
+          npm run build
+
+      - name: Build NS8 module image
+        env:
+          REPOBASE: ghcr.io/${{ steps.meta.outputs.owner }}
+          SKIP_UI_BUILD: "1"
+        run: |
+          chmod +x ./build-images.sh
+          ./build-images.sh
+
+      - name: Verify NS8 & OCI labels on built image
+        env:
+          IMAGE_NAME: ${{ steps.meta.outputs.image_name }}
+        run: |
+          docker inspect "${IMAGE_NAME}" > inspect.json
+          python3 - <<'EOF'
+          import json, sys
+
+          data = json.load(open("inspect.json", encoding="utf-8"))
+          labels = (data[0].get("Config") or {}).get("Labels") or {}
+          expected = {
+              "org.opencontainers.image.source": "https://github.com/BLS-ISP/ns8-okd",
+              "org.opencontainers.image.vendor": "BLS-ISP",
+              "org.nethserver.name": "okd",
+              "org.nethserver.rootfull": "1",
+              "org.nethserver.max-per-node": "1",
+              "org.nethserver.min-core": "3.0.0",
+              "org.nethserver.tcp-ports-demand": "5",
+              "org.nethserver.authorizations": "traefik@any:routeadm node:fwadm cluster:accountconsumer",
+              "org.nethserver.images": (
+                  "docker.io/rancher/k3s:v1.31.4-k3s1 "
+                  "quay.io/openshift/origin-console:4.17 "
+                  "ghcr.io/dexidp/dex:v2.41.1 "
+                  "quay.io/nfs-ganesha/nfs-ganesha:v5.9"
+              ),
+          }
+          for key, value in expected.items():
+              actual = labels.get(key)
+              if actual != value:
+                  print(f"Label mismatch for {key}: expected={value!r}, actual={actual!r}", file=sys.stderr)
+                  sys.exit(1)
+          print("Release image labels verified successfully.")
+          EOF
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Push versioned and channel tags to GHCR
+        env:
+          IMAGE_NAME: ${{ steps.meta.outputs.image_name }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          CHANNEL_TAG: ${{ steps.meta.outputs.channel_tag }}
+        run: |
+          docker tag "${IMAGE_NAME}" "${IMAGE_NAME}:${VERSION}"
+          docker push "${IMAGE_NAME}:${VERSION}"
+          docker tag "${IMAGE_NAME}" "${IMAGE_NAME}:${CHANNEL_TAG}"
+          docker push "${IMAGE_NAME}:${CHANNEL_TAG}"
+
+      - name: Generate NS8 Software Repository metadata (repodata.json)
+        env:
+          REPO_OWNER: ${{ steps.meta.outputs.owner }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          IS_PRERELEASE: ${{ steps.meta.outputs.is_prerelease }}
+        run: |
+          python3 - <<'EOF'
+          import json, os, pathlib
+
+          metadata_path = pathlib.Path("ui/public/metadata.json")
+          metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+          owner = os.environ["REPO_OWNER"].lower()
+          version = os.environ["VERSION"]
+          is_testing = os.environ["IS_PRERELEASE"].lower() == "true"
+
+          image_repo = f"ghcr.io/{owner}/okd"
+          metadata["id"] = "okd"
+          metadata["source"] = image_repo
+          metadata["versions"] = [
+              {
+                  "tag": version,
+                  "testing": is_testing,
+                  "labels": {
+                      "org.opencontainers.image.source": "https://github.com/BLS-ISP/ns8-okd",
+                      "org.opencontainers.image.title": "NethServer 8 OKD Module",
+                      "org.opencontainers.image.description": (
+                          "Lightweight containerized Kubernetes (k3s) with OKD Web Console, "
+                          "OLM, Helm, and 1-click multi-node scaling for NethServer 8"
+                      ),
+                      "org.opencontainers.image.vendor": "BLS-ISP",
+                      "org.opencontainers.image.licenses": "GPL-3.0-or-later",
+                      "org.nethserver.name": "okd",
+                      "org.nethserver.description": (
+                          "Lightweight containerized Kubernetes (k3s) with OKD Web Console, "
+                          "OLM, Helm, and 1-click multi-node scaling for NethServer 8"
+                      ),
+                      "org.nethserver.rootfull": "1",
+                      "org.nethserver.max-per-node": "1",
+                      "org.nethserver.min-core": "3.0.0",
+                      "org.nethserver.tcp-ports-demand": "5",
+                      "org.nethserver.authorizations": "traefik@any:routeadm node:fwadm cluster:accountconsumer",
+                      "org.nethserver.images": (
+                          "docker.io/rancher/k3s:v1.31.4-k3s1 "
+                          "quay.io/openshift/origin-console:4.17 "
+                          "ghcr.io/dexidp/dex:v2.41.1 "
+                          "quay.io/nfs-ganesha/nfs-ganesha:v5.9"
+                      ),
+                  },
+              }
+          ]
+
+          out_dir = pathlib.Path("release-artifacts")
+          out_dir.mkdir(exist_ok=True)
+          (out_dir / "repodata.json").write_text(
+              json.dumps([metadata], indent=2) + "\n", encoding="utf-8"
+          )
+          EOF
+
+      - name: Publish GitHub Release with NS8 repository metadata
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RAW_TAG: ${{ steps.meta.outputs.raw_tag }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          IS_PRERELEASE: ${{ steps.meta.outputs.is_prerelease }}
+          IMAGE_NAME: ${{ steps.meta.outputs.image_name }}
+          REPO_OWNER: ${{ steps.meta.outputs.owner }}
+        run: |
+          cat > release-artifacts/notes.md <<EOF
+          NS8 module image: \`${IMAGE_NAME}:${VERSION}\`
+
+          ### Install via NS8 Software Center (NethForge Repository)
+          Add repository URL: \`https://${REPO_OWNER}.github.io/ns8-okd/\`
+
+          ### Install via NS8 CLI
+          \`\`\`bash
+          add-module ${IMAGE_NAME}:${VERSION} 1
+          \`\`\`
+          EOF
+          if gh release view "${RAW_TAG}" >/dev/null 2>&1; then
+            gh release upload "${RAW_TAG}" release-artifacts/repodata.json --clobber
+            gh release edit "${RAW_TAG}" \
+              --title "ns8-okd ${RAW_TAG}" \
+              --notes-file release-artifacts/notes.md
+          else
+            gh_args=(
+              release create "${RAW_TAG}" release-artifacts/repodata.json
+              --title "ns8-okd ${RAW_TAG}"
+              --notes-file release-artifacts/notes.md
+            )
+            if [[ "${IS_PRERELEASE}" == "true" ]]; then
+              gh_args+=(--prerelease)
+            fi
+            gh "${gh_args[@]}"
+          fi
+
+      - name: Publish NS8 Software Repository (repodata.json) to gh-pages
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RAW_TAG: ${{ steps.meta.outputs.raw_tag }}
+        run: |
+          rm -rf gh-pages-work
+          mkdir -p gh-pages-work
+          cd gh-pages-work
+          git init
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          if git ls-remote --exit-code --heads origin gh-pages >/dev/null 2>&1; then
+            git fetch origin gh-pages --depth=1
+            git checkout -B gh-pages FETCH_HEAD
+          else
+            git checkout --orphan gh-pages
+          fi
+          cp ../release-artifacts/repodata.json ./repodata.json
+          if [ -f ../ui/public/app-icon.svg ]; then
+            cp ../ui/public/app-icon.svg ./okd-icon.svg
+          fi
+          touch .nojekyll
+          git add repodata.json .nojekyll
+          if [ -f okd-icon.svg ]; then
+            git add okd-icon.svg
+          fi
+          if ! git diff --cached --quiet; then
+            git commit -m "Publish NS8 repodata.json for ${RAW_TAG}"
+            git push origin gh-pages
+          else
+            echo "gh-pages already up to date."
+          fi

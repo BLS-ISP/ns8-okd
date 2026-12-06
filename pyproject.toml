@@ -1,0 +1,12 @@
+[tool.pytest.ini_options]
+pythonpath = ["imageroot/pypkg"]
+testpaths = ["tests/unit"]
+addopts = "-ra"
+
+[tool.coverage.run]
+source = ["imageroot/pypkg/okd"]
+branch = false
+
+[tool.coverage.report]
+show_missing = true
+fail_under = 85

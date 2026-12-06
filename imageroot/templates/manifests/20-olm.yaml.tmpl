@@ -1,0 +1,64 @@
+# Managed by ns8-okd — Operator Lifecycle Manager (OLM) v0.29.0
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: olm
+  labels:
+    app.kubernetes.io/managed-by: ns8-okd
+    olm.operatorframework.io/version: v0.29.0
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: operators
+  labels:
+    app.kubernetes.io/managed-by: ns8-okd
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: ns8-okd-olm-installer
+  namespace: olm
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: ns8-okd-olm-installer
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: cluster-admin
+subjects:
+  - kind: ServiceAccount
+    name: ns8-okd-olm-installer
+    namespace: olm
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: ns8-okd-olm-install-v0-29-0
+  namespace: olm
+  labels:
+    app.kubernetes.io/name: olm-installer
+    app.kubernetes.io/version: v0.29.0
+spec:
+  backoffLimit: 5
+  ttlSecondsAfterFinished: 600
+  template:
+    spec:
+      serviceAccountName: ns8-okd-olm-installer
+      restartPolicy: OnFailure
+      containers:
+        - name: install-olm
+          image: docker.io/rancher/kubectl:v1.31.4
+          imagePullPolicy: IfNotPresent
+          command:
+            - /bin/sh
+            - -eu
+            - -c
+            - |
+              OLM_VERSION="v0.29.0"
+              BASE_URL="https://github.com/operator-framework/operator-lifecycle-manager/releases/download/$${OLM_VERSION}"
+              kubectl apply --server-side -f "$${BASE_URL}/crds.yaml"
+              kubectl wait --for=condition=Established --timeout=120s crd/clusterserviceversions.operators.coreos.com
+              kubectl apply --server-side -f "$${BASE_URL}/olm.yaml"

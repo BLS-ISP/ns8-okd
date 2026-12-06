@@ -1,0 +1,36 @@
+[Unit]
+Description=NS8 OKD Userspace NFS-Ganesha Server (${MODULE_ID})
+Documentation=https://github.com/nfs-ganesha/nfs-ganesha
+After=network-online.target ${MODULE_ID}-k3s.service
+Wants=${MODULE_ID}-k3s.service
+
+[Service]
+Type=notify
+NotifyAccess=all
+EnvironmentFile=${STATE_DIR}/environment
+ExecStartPre=/bin/rm -f %t/${MODULE_ID}-nfs.pid %t/${MODULE_ID}-nfs.ctr-id
+ExecStartPre=-/usr/bin/podman rm -f --ignore ${MODULE_ID}-nfs
+ExecStart=/usr/bin/podman run \
+    --conmon-pidfile %t/${MODULE_ID}-nfs.pid \
+    --cidfile %t/${MODULE_ID}-nfs.ctr-id \
+    --cgroups=no-conmon \
+    --sdnotify=conmon \
+    --replace \
+    --name ${MODULE_ID}-nfs \
+    --pull=missing \
+    --cap-add=DAC_READ_SEARCH \
+    --cap-add=SYS_RESOURCE \
+    --publish ${WG_IP}:${TCP_PORT_NFS}:${TCP_PORT_NFS}/tcp \
+    -v ${STATE_DIR}/nfs-data:/export:Z \
+    -v ${STATE_DIR}/ganesha/ganesha.conf:/etc/ganesha/ganesha.conf:ro,Z \
+    ${NFS_GANESHA_IMAGE} \
+    ganesha.nfsd -F -L /dev/stderr -f /etc/ganesha/ganesha.conf
+ExecStop=/usr/bin/podman stop --ignore --cidfile %t/${MODULE_ID}-nfs.ctr-id -t 15
+ExecStopPost=/usr/bin/podman rm -f --ignore --cidfile %t/${MODULE_ID}-nfs.ctr-id
+Restart=on-failure
+RestartSec=5
+TimeoutStartSec=90
+TimeoutStopSec=30
+
+[Install]
+WantedBy=multi-user.target

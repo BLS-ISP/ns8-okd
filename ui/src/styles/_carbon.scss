@@ -1,0 +1,341 @@
+// Carbon Design System and NS8 UI styles
+@import "carbon-components/css/carbon-components.min.css";
+
+html,
+body {
+  background-color: #f4f4f4;
+  color: #161616;
+  margin: 0;
+  padding: 0;
+  font-family: "IBM Plex Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+}
+
+.ns-app-container {
+  display: flex;
+  min-height: 100vh;
+}
+
+.ns-main-content {
+  flex: 1;
+  min-width: 0;
+  padding: 1.5rem 2rem 3rem;
+}
+
+@media (max-width: 672px) {
+  .ns-main-content {
+    padding: 1rem;
+  }
+}
+
+.page-title {
+  font-size: 1.75rem;
+  font-weight: 400;
+  line-height: 1.25;
+  margin-bottom: 1.5rem;
+}
+
+.mg-bottom-sm {
+  margin-bottom: 0.5rem;
+}
+
+.mg-bottom-md {
+  margin-bottom: 1rem;
+}
+
+.mg-bottom-lg {
+  margin-bottom: 1.5rem;
+}
+
+.mg-top-sm {
+  margin-top: 0.5rem;
+}
+
+.mg-top-md {
+  margin-top: 1rem;
+}
+
+.mg-top-lg {
+  margin-top: 1.5rem;
+}
+
+.mg-right-sm {
+  margin-right: 0.5rem;
+}
+
+.mg-left-sm {
+  margin-left: 0.5rem;
+}
+
+.card-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  gap: 1rem;
+}
+
+.card-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+  gap: 1rem;
+}
+
+.ns-card {
+  background-color: #ffffff;
+  padding: 1.25rem;
+  border: 1px solid #e0e0e0;
+}
+
+.ns-card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin-bottom: 1rem;
+}
+
+.ns-card-title {
+  font-size: 1.125rem;
+  font-weight: 600;
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.key-value-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 1rem;
+  padding: 0.5rem 0;
+  border-bottom: 1px solid #f4f4f4;
+}
+
+.key-value-row:last-child {
+  border-bottom: none;
+}
+
+.key-label {
+  color: #525252;
+  font-size: 0.875rem;
+}
+
+.key-value {
+  font-size: 0.875rem;
+  font-weight: 500;
+  word-break: break-all;
+  text-align: right;
+}
+
+.mono {
+  font-family: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+.actions-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  align-items: center;
+}
+
+.cred-box {
+  background-color: #f4f4f4;
+  border: 1px solid #e0e0e0;
+  padding: 0.75rem 1rem;
+  margin-bottom: 0.75rem;
+}
+
+.cred-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.35rem 0;
+}
+
+.cred-label {
+  font-size: 0.8125rem;
+  color: #525252;
+}
+
+.cred-value-group {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+}
+
+.status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.15rem 0.6rem;
+  border-radius: 9999px;
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+
+.status-pill--ready {
+  background-color: #defbe6;
+  color: #0e6027;
+}
+
+.status-pill--not-ready {
+  background-color: #ffd7d9;
+  color: #a2191f;
+}
+
+.status-pill--neutral {
+  background-color: #e0e0e0;
+  color: #161616;
+}
+
+.status-pill--info {
+  background-color: #d0e2ff;
+  color: #0043ce;
+}
+
+.form-section {
+  max-width: 44rem;
+}
+
+.form-field {
+  margin-bottom: 1.25rem;
+}
+
+.helper-text {
+  font-size: 0.75rem;
+  color: #525252;
+  margin-top: 0.25rem;
+}
+
+.error-text {
+  font-size: 0.75rem;
+  color: #da1e28;
+  margin-top: 0.25rem;
+}
+
+.side-menu {
+  width: 15rem;
+  flex-shrink: 0;
+  background-color: #ffffff;
+  border-right: 1px solid #e0e0e0;
+  padding: 1rem 0;
+}
+
+.side-menu-header {
+  padding: 0.5rem 1rem 1rem;
+  border-bottom: 1px solid #e0e0e0;
+  margin-bottom: 0.5rem;
+}
+
+.side-menu-app-name {
+  font-size: 1rem;
+  font-weight: 600;
+  color: #161616;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.side-menu-instance {
+  font-size: 0.75rem;
+  color: #525252;
+  margin-top: 0.25rem;
+}
+
+.side-menu-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.side-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  width: 100%;
+  padding: 0.75rem 1rem;
+  border: none;
+  border-left: 3px solid transparent;
+  background: transparent;
+  color: #525252;
+  font-size: 0.875rem;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+}
+
+.side-menu-item:hover {
+  background-color: #e8e8e8;
+  color: #161616;
+}
+
+.side-menu-item--active {
+  background-color: #e0e0e0;
+  color: #161616;
+  border-left-color: #0f62fe;
+  font-weight: 600;
+}
+
+.side-menu-item:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+@media (max-width: 900px) {
+  .ns-app-container {
+    flex-direction: column;
+  }
+
+  .side-menu {
+    width: 100%;
+    border-right: none;
+    border-bottom: 1px solid #e0e0e0;
+  }
+
+  .side-menu-list {
+    display: flex;
+    flex-wrap: wrap;
+  }
+
+  .side-menu-item {
+    width: auto;
+    border-left: none;
+    border-bottom: 3px solid transparent;
+  }
+
+  .side-menu-item--active {
+    border-left-color: transparent;
+    border-bottom-color: #0f62fe;
+  }
+}
+
+.table-wrapper {
+  overflow-x: auto;
+  background-color: #ffffff;
+  border: 1px solid #e0e0e0;
+}
+
+.okd-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.875rem;
+}
+
+.okd-table th {
+  text-align: left;
+  padding: 0.75rem 1rem;
+  background-color: #e0e0e0;
+  font-weight: 600;
+  color: #161616;
+  white-space: nowrap;
+}
+
+.okd-table td {
+  padding: 0.75rem 1rem;
+  border-top: 1px solid #e0e0e0;
+  vertical-align: middle;
+}
+
+.okd-table tbody tr:hover {
+  background-color: #f4f4f4;
+}

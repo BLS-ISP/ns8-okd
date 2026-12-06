@@ -1,0 +1,34 @@
+# Managed by ns8-okd — CSI Driver NFS v4.9.0 & ReadWriteMany StorageClass
+apiVersion: helm.cattle.io/v1
+kind: HelmChart
+metadata:
+  name: csi-driver-nfs
+  namespace: kube-system
+spec:
+  repo: https://raw.githubusercontent.com/kubernetes-csi/csi-driver-nfs/master/charts
+  chart: csi-driver-nfs
+  version: "v4.9.0"
+  targetNamespace: kube-system
+  valuesContent: |-
+    driver:
+      name: nfs.csi.k8s.io
+    controller:
+      replicas: 1
+---
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: okd-nfs-rwx
+  labels:
+    app.kubernetes.io/managed-by: ns8-okd
+provisioner: nfs.csi.k8s.io
+parameters:
+  server: "${WG_IP}"
+  share: "/okd"
+  mountPermissions: "0777"
+mountOptions:
+  - nfsvers=4.1
+  - port=${NFS_PORT}
+reclaimPolicy: Delete
+volumeBindingMode: Immediate
+allowVolumeExpansion: true

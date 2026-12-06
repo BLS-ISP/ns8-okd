@@ -1,0 +1,38 @@
+[Unit]
+Description=NS8 OKD k3s Control Plane (${MODULE_ID})
+Documentation=https://docs.k3s.io/
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=notify
+NotifyAccess=all
+EnvironmentFile=${STATE_DIR}/environment
+ExecStartPre=/bin/rm -f %t/${MODULE_ID}-k3s.pid %t/${MODULE_ID}-k3s.ctr-id
+ExecStartPre=-/usr/bin/podman rm -f --ignore ${MODULE_ID}-k3s
+ExecStart=/usr/bin/podman run \
+    --conmon-pidfile %t/${MODULE_ID}-k3s.pid \
+    --cidfile %t/${MODULE_ID}-k3s.ctr-id \
+    --cgroups=no-conmon \
+    --sdnotify=conmon \
+    --replace \
+    --name ${MODULE_ID}-k3s \
+    --pull=missing \
+    --privileged \
+    --network=host \
+    -e K3S_TOKEN \
+    -e KUBECONFIG=/var/lib/rancher/k3s/k3s.yaml \
+    -v ${STATE_DIR}/k3s:/var/lib/rancher/k3s:Z \
+    -v ${STATE_DIR}/k3s/config.yaml:/etc/rancher/k3s/config.yaml:ro,Z \
+    -v ${STATE_DIR}/local-path:/var/lib/rancher/k3s/storage:Z \
+    ${K3S_IMAGE} \
+    server --config=/etc/rancher/k3s/config.yaml
+ExecStop=/usr/bin/podman stop --ignore --cidfile %t/${MODULE_ID}-k3s.ctr-id -t 30
+ExecStopPost=/usr/bin/podman rm -f --ignore --cidfile %t/${MODULE_ID}-k3s.ctr-id
+Restart=on-failure
+RestartSec=5
+TimeoutStartSec=180
+TimeoutStopSec=60
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,62 @@
+#!/usr/bin/env python3
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+
+_PYPKG = Path(__file__).resolve().parents[2] / "pypkg"
+if _PYPKG.is_dir():
+    sys.path.insert(0, str(_PYPKG))
+elif os.environ.get("AGENT_INSTALL_DIR"):
+    sys.path.insert(0, str(Path(os.environ["AGENT_INSTALL_DIR"]) / "pypkg"))
+
+import agent  # noqa: E402
+import agent.tasks  # noqa: E402
+
+
+def main() -> None:
+    role = os.environ.get("OKD_ROLE", "server").strip().lower()
+    if role != "server":
+        return
+
+    module_id = os.environ["MODULE_ID"]
+    node_id = os.environ.get("NODE_ID", "1")
+    external_api_enabled = (
+        os.environ.get("OKD_EXTERNAL_API_ENABLED", "false").strip().lower() == "true"
+    )
+
+    service_name = f"{module_id}-k8s-api"
+    node_agent_id = f"node/{node_id}"
+
+    if external_api_enabled:
+        response = agent.tasks.run(
+            agent_id=node_agent_id,
+            action="add-service",
+            data={
+                "service": service_name,
+                "tcp_ports": ["6443"],
+                "udp_ports": [],
+            },
+        )
+        agent.assert_exp(
+            response["exit_code"] == 0,
+            f"Failed to open TCP 6443 via node firewall ({node_agent_id}): {response}",
+        )
+    else:
+        response = agent.tasks.run(
+            agent_id=node_agent_id,
+            action="remove-service",
+            data={
+                "service": service_name,
+            },
+        )
+        if response.get("exit_code", 0) != 0:
+            print(
+                f"Notice: firewall remove-service for {service_name} returned exit_code={response.get('exit_code')} (service may not exist).",
+                file=sys.stderr,
+            )
+
+
+if __name__ == "__main__":
+    main()

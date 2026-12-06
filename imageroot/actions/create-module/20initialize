@@ -1,0 +1,122 @@
+#!/usr/bin/env python3
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+
+_PYPKG = Path(__file__).resolve().parents[2] / "pypkg"
+if _PYPKG.is_dir():
+    sys.path.insert(0, str(_PYPKG))
+elif os.environ.get("AGENT_INSTALL_DIR"):
+    sys.path.insert(0, str(Path(os.environ["AGENT_INSTALL_DIR"]) / "pypkg"))
+
+import agent  # noqa: E402
+from okd.config import (  # noqa: E402
+    generate_secret,
+    get_state_dir,
+    hash_password_bcrypt,
+)
+
+
+def _decode_redis(value: bytes | str | None) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, bytes):
+        return value.decode("utf-8", errors="replace").strip()
+    return str(value).strip()
+
+
+def _parse_tcp_ports(raw: str) -> list[str]:
+    raw = raw.strip()
+    if not raw:
+        return []
+    if "," in raw:
+        return [p.strip() for p in raw.split(",") if p.strip()]
+    if "-" in raw:
+        start_s, end_s = raw.split("-", 1)
+        return [str(p) for p in range(int(start_s), int(end_s) + 1)]
+    return [raw]
+
+
+def _detect_wg_ip(node_id: str) -> str:
+    try:
+        rdb = agent.redis_connect()
+        raw_ip = _decode_redis(rdb.hget(f"node/{node_id}/vpn", "ip_address"))
+        if raw_ip:
+            return raw_ip.split("/", 1)[0]
+    except Exception as exc:  # pragma: no cover - defensive runtime fallback
+        print(f"Warning: could not detect WireGuard IP from Redis: {exc}", file=sys.stderr)
+    return os.environ.get("WG_IP", "").strip()
+
+
+def main() -> None:
+    module_id = os.environ["MODULE_ID"]
+    node_id = os.environ.get("NODE_ID", "1")
+
+    ports = _parse_tcp_ports(os.environ.get("TCP_PORTS", ""))
+    if len(ports) < 5:
+        raise ValueError(
+            f"Expected at least 5 allocated TCP ports in TCP_PORTS, got {len(ports)}"
+        )
+
+    tcp_port_console = ports[0]
+    tcp_port_dex = ports[1]
+    tcp_port_ingress_http = ports[2]
+    tcp_port_nfs = ports[3]
+    tcp_port_reserved = ports[4]
+
+    wg_ip = _detect_wg_ip(node_id)
+
+    k3s_token = generate_secret(32)
+    dex_client_secret = generate_secret(32)
+    local_admin_user = "admin"
+    local_admin_password = generate_secret(20)
+    local_admin_hash = hash_password_bcrypt(local_admin_password)
+
+    state_dir = get_state_dir(module_id)
+    for subdir in (
+        "k3s/server/manifests",
+        "k3s/server/db",
+        "k3s/server/tls",
+        "k3s/server/cred",
+        "dex",
+        "ganesha",
+        "local-path",
+        "nfs-data",
+        "backup",
+    ):
+        (state_dir / subdir).mkdir(parents=True, exist_ok=True)
+
+    agent.set_env("TCP_PORT_CONSOLE", tcp_port_console)
+    agent.set_env("TCP_PORT_DEX", tcp_port_dex)
+    agent.set_env("TCP_PORT_INGRESS_HTTP", tcp_port_ingress_http)
+    agent.set_env("TCP_PORT_NFS", tcp_port_nfs)
+    agent.set_env("TCP_PORT_RESERVED", tcp_port_reserved)
+
+    agent.set_env("WG_IP", wg_ip)
+
+    agent.set_env("K3S_TOKEN", k3s_token)
+    agent.set_env("DEX_CLIENT_SECRET", dex_client_secret)
+    agent.set_env("LOCAL_ADMIN_USER", local_admin_user)
+    agent.set_env("LOCAL_ADMIN_PASSWORD", local_admin_password)
+    agent.set_env("LOCAL_ADMIN_HASH", local_admin_hash)
+
+    agent.set_env("OKD_ROLE", "server")
+    agent.set_env("OKD_CONFIGURED", "false")
+    agent.set_env("OKD_HOST", "")
+    agent.set_env("OKD_APPS_DOMAIN", "")
+    agent.set_env("OKD_LETS_ENCRYPT", "true")
+    agent.set_env("OKD_HTTP2HTTPS", "true")
+    agent.set_env("OKD_USER_DOMAIN", "")
+    agent.set_env("OKD_ADMIN_GROUP", "domain admins")
+    agent.set_env("OKD_NFS_ENABLED", "false")
+    agent.set_env("OKD_EXTERNAL_API_ENABLED", "false")
+    agent.set_env("OKD_SERVER_MODULE_ID", "")
+    agent.set_env("OKD_SERVER_URL", f"https://{wg_ip}:6443" if wg_ip else "")
+
+    agent.dump_env()
+
+
+if __name__ == "__main__":
+    main()

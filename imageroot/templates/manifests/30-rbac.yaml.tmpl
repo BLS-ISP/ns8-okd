@@ -1,0 +1,16 @@
+# Managed by ns8-okd — OIDC ClusterRoleBindings
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: ns8-okd-local-admin
+  labels:
+    app.kubernetes.io/managed-by: ns8-okd
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: cluster-admin
+subjects:
+  - kind: User
+    apiGroup: rbac.authorization.k8s.io
+    name: "${ADMIN_EMAIL}"
+${ADMIN_GROUP_BINDING}

@@ -1,0 +1,14 @@
+# Enforce LF line endings for all Linux scripts and NS8 imageroot files
+* text=auto eol=lf
+
+imageroot/** text eol=lf
+*.sh text eol=lf
+*.py text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.robot text eol=lf
+*.json text eol=lf
+*.js text eol=lf
+*.vue text eol=lf
+*.md text eol=lf
+Dockerfile text eol=lf

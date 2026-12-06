@@ -1,0 +1,131 @@
+#!/usr/bin/env python3
+from __future__ import annotations
+
+import json
+import os
+import re
+import sys
+from pathlib import Path
+from typing import Any
+
+_PYPKG = Path(__file__).resolve().parents[2] / "pypkg"
+if _PYPKG.is_dir():
+    sys.path.insert(0, str(_PYPKG))
+elif os.environ.get("AGENT_INSTALL_DIR"):
+    sys.path.insert(0, str(Path(os.environ["AGENT_INSTALL_DIR"]) / "pypkg"))
+
+import agent  # noqa: E402
+from okd.k8s import get_nodes  # noqa: E402
+
+_OKD_MODULE_RE = re.compile(r"^okd\d+$")
+_NODE_VPN_KEY_RE = re.compile(r"^node/(\d+)/vpn$")
+
+
+def _decode(value: bytes | str | None) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, bytes):
+        return value.decode("utf-8", errors="replace").strip()
+    return str(value).strip()
+
+
+def _collect_ns8_nodes() -> list[dict[str, Any]]:
+    rdb = agent.redis_connect()
+
+    # Map node_id -> okd module_id installed on that node
+    node_to_okd: dict[int, str] = {}
+    raw_module_nodes = rdb.hgetall("cluster/module_node") or {}
+    for raw_mod, raw_nid in raw_module_nodes.items():
+        mod_id = _decode(raw_mod)
+        nid_str = _decode(raw_nid)
+        if not nid_str.isdigit():
+            continue
+        if _OKD_MODULE_RE.match(mod_id):
+            node_to_okd[int(nid_str)] = mod_id
+
+    available: list[dict[str, Any]] = []
+    vpn_keys = rdb.keys("node/*/vpn") or []
+    for raw_key in vpn_keys:
+        key = _decode(raw_key)
+        match = _NODE_VPN_KEY_RE.match(key)
+        if not match:
+            continue
+        nid = int(match.group(1))
+        vpn_ip_raw = _decode(rdb.hget(key, "ip_address"))
+        vpn_ip = vpn_ip_raw.split("/", 1)[0] if vpn_ip_raw else ""
+
+        hostname = (
+            _decode(rdb.get(f"node/{nid}/hostname"))
+            or _decode(rdb.get(f"node/{nid}/ui_name"))
+            or _decode(rdb.hget(key, "endpoint")).split(":", 1)[0]
+            or f"node-{nid}"
+        )
+
+        available.append(
+            {
+                "id": nid,
+                "hostname": hostname,
+                "vpn_ip": vpn_ip,
+                "okd_module_id": node_to_okd.get(nid),
+            }
+        )
+
+    available.sort(key=lambda item: item["id"])
+    return available
+
+
+def main() -> None:
+    role = os.environ.get("OKD_ROLE", "server").strip().lower()
+    if role != "server":
+        agent.set_status("validation-failed")
+        json.dump(
+            [
+                {
+                    "field": "role",
+                    "parameter": "role",
+                    "value": role,
+                    "error": "server_role_required",
+                }
+            ],
+            sys.stdout,
+        )
+        sys.exit(2)
+
+    module_id = os.environ["MODULE_ID"]
+    available_ns8_nodes = _collect_ns8_nodes()
+
+    by_ip = {n["vpn_ip"]: n for n in available_ns8_nodes if n.get("vpn_ip")}
+    by_hostname = {n["hostname"].lower(): n for n in available_ns8_nodes if n.get("hostname")}
+
+    k8s_nodes = get_nodes(module_id)
+    enriched_nodes: list[dict[str, Any]] = []
+    for node in k8s_nodes:
+        internal_ip = str(node.get("internal_ip") or "")
+        node_name = str(node.get("name") or "")
+        matched = by_ip.get(internal_ip) or by_hostname.get(node_name.lower())
+
+        enriched_nodes.append(
+            {
+                "name": node_name,
+                "k8s_role": node.get("k8s_role", "worker"),
+                "status": node.get("status", "Unknown"),
+                "version": node.get("version", ""),
+                "internal_ip": internal_ip,
+                "ns8_node_id": matched["id"] if matched else None,
+                "module_id": matched["okd_module_id"] if matched else None,
+                "cpu": node.get("cpu", ""),
+                "memory": node.get("memory", ""),
+            }
+        )
+
+    json.dump(
+        {
+            "nodes": enriched_nodes,
+            "available_ns8_nodes": available_ns8_nodes,
+        },
+        sys.stdout,
+    )
+
+
+if __name__ == "__main__":
+    main()

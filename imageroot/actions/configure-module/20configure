@@ -1,0 +1,188 @@
+#!/usr/bin/env python3
+from __future__ import annotations
+
+import json
+import os
+import socket
+import sys
+from pathlib import Path
+from typing import Any
+
+_PYPKG = Path(__file__).resolve().parents[2] / "pypkg"
+if _PYPKG.is_dir():
+    sys.path.insert(0, str(_PYPKG))
+elif os.environ.get("AGENT_INSTALL_DIR"):
+    sys.path.insert(0, str(Path(os.environ["AGENT_INSTALL_DIR"]) / "pypkg"))
+
+import agent  # noqa: E402
+from okd.config import (  # noqa: E402
+    build_dex_config,
+    build_ganesha_config,
+    build_k3s_agent_config,
+    build_k3s_server_config,
+    generate_secret,
+    get_state_dir,
+    hash_password_bcrypt,
+    render_manifests,
+    write_text_atomic,
+    write_yaml_atomic,
+)
+
+
+def _decode_redis(value: bytes | str | None) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, bytes):
+        return value.decode("utf-8", errors="replace").strip()
+    return str(value).strip()
+
+
+def _detect_wg_ip(node_id: str) -> str:
+    try:
+        rdb = agent.redis_connect()
+        raw_ip = _decode_redis(rdb.hget(f"node/{node_id}/vpn", "ip_address"))
+        if raw_ip:
+            return raw_ip.split("/", 1)[0]
+    except Exception as exc:  # pragma: no cover - defensive runtime fallback
+        print(f"Warning: could not read WireGuard IP from Redis: {exc}", file=sys.stderr)
+    return os.environ.get("WG_IP", "").strip()
+
+
+def _load_ldap_domain(user_domain: str) -> dict[str, Any] | None:
+    if not user_domain:
+        return None
+    import agent.ldapproxy
+
+    lp = agent.ldapproxy.Ldapproxy()
+    domain_cfg = lp.get_domain(user_domain)
+    if not domain_cfg:
+        raise RuntimeError(f"NS8 user domain '{user_domain}' was not found via ldapproxy")
+    cfg = dict(domain_cfg)
+    cfg.setdefault("domain", user_domain)
+    return cfg
+
+
+def _configure_server(request: dict[str, Any], module_id: str, state_dir: Path, wg_ip: str) -> None:
+    host = str(request["host"]).strip().lower()
+    apps_domain = str(request.get("apps_domain") or "").strip().lower() or f"apps.{host}"
+    lets_encrypt = bool(request.get("lets_encrypt", True))
+    http2https = bool(request.get("http2https", True))
+    user_domain = str(request.get("user_domain") or "").strip()
+    admin_group = str(request.get("admin_group") or "domain admins").strip()
+    nfs_enabled = bool(request.get("nfs_enabled", False))
+    external_api_enabled = bool(request.get("external_api_enabled", False))
+
+    k3s_token = os.environ.get("K3S_TOKEN") or generate_secret(32)
+    dex_client_secret = os.environ.get("DEX_CLIENT_SECRET") or generate_secret(32)
+    local_admin_user = os.environ.get("LOCAL_ADMIN_USER") or "admin"
+    local_admin_password = os.environ.get("LOCAL_ADMIN_PASSWORD") or generate_secret(20)
+    local_admin_hash = os.environ.get("LOCAL_ADMIN_HASH") or hash_password_bcrypt(
+        local_admin_password
+    )
+
+    server_url = f"https://{wg_ip}:6443" if wg_ip else f"https://{host}:6443"
+
+    agent.set_env("OKD_ROLE", "server")
+    agent.set_env("OKD_CONFIGURED", "true")
+    agent.set_env("OKD_HOST", host)
+    agent.set_env("OKD_APPS_DOMAIN", apps_domain)
+    agent.set_env("OKD_LETS_ENCRYPT", "true" if lets_encrypt else "false")
+    agent.set_env("OKD_HTTP2HTTPS", "true" if http2https else "false")
+    agent.set_env("OKD_USER_DOMAIN", user_domain)
+    agent.set_env("OKD_ADMIN_GROUP", admin_group)
+    agent.set_env("OKD_NFS_ENABLED", "true" if nfs_enabled else "false")
+    agent.set_env("OKD_EXTERNAL_API_ENABLED", "true" if external_api_enabled else "false")
+    agent.set_env("OKD_SERVER_MODULE_ID", module_id)
+    agent.set_env("OKD_SERVER_URL", server_url)
+    agent.set_env("WG_IP", wg_ip)
+    agent.set_env("K3S_TOKEN", k3s_token)
+    agent.set_env("DEX_CLIENT_SECRET", dex_client_secret)
+    agent.set_env("LOCAL_ADMIN_USER", local_admin_user)
+    agent.set_env("LOCAL_ADMIN_PASSWORD", local_admin_password)
+    agent.set_env("LOCAL_ADMIN_HASH", local_admin_hash)
+    agent.dump_env()
+
+    dex_issuer = f"https://{host}/dex"
+    local_admin_email = f"{local_admin_user}@{host}"
+
+    k3s_cfg = build_k3s_server_config(
+        wg_ip=wg_ip,
+        console_host=host,
+        dex_issuer=dex_issuer,
+        state_dir=str(state_dir),
+        external_san=host if external_api_enabled else None,
+    )
+    write_yaml_atomic(state_dir / "k3s" / "config.yaml", k3s_cfg)
+
+    ldap_cfg = _load_ldap_domain(user_domain)
+    dex_cfg = build_dex_config(
+        issuer_url=dex_issuer,
+        client_id="okd-console",
+        client_secret=dex_client_secret,
+        redirect_uri=f"https://{host}/auth/callback",
+        local_admin_user=local_admin_user,
+        local_admin_email=local_admin_email,
+        local_admin_hash=local_admin_hash,
+        ldap_cfg=ldap_cfg,
+    )
+    write_yaml_atomic(state_dir / "dex" / "config.yaml", dex_cfg)
+
+    nfs_port = int(os.environ.get("TCP_PORT_NFS", "2049"))
+    if nfs_enabled:
+        (state_dir / "nfs-data").mkdir(parents=True, exist_ok=True)
+        ganesha_conf = build_ganesha_config(export_path="/export", nfs_port=nfs_port)
+        write_text_atomic(state_dir / "ganesha" / "ganesha.conf", ganesha_conf, mode=0o644)
+
+    ingress_http_port = int(os.environ["TCP_PORT_INGRESS_HTTP"])
+    render_manifests(
+        state_dir=state_dir,
+        ingress_http_port=ingress_http_port,
+        admin_email=local_admin_email,
+        admin_group=admin_group if user_domain else None,
+        nfs_enabled=nfs_enabled,
+        wg_ip=wg_ip,
+        nfs_port=nfs_port,
+    )
+
+
+def _configure_agent(request: dict[str, Any], state_dir: Path, wg_ip: str) -> None:
+    server_module_id = str(request.get("server_module_id") or "").strip()
+    server_url = str(request["server_url"]).strip().rstrip("/")
+    join_token = str(request["join_token"]).strip()
+    node_name = str(request.get("node_name") or "").strip() or socket.gethostname()
+
+    agent.set_env("OKD_ROLE", "agent")
+    agent.set_env("OKD_CONFIGURED", "true")
+    agent.set_env("OKD_SERVER_MODULE_ID", server_module_id)
+    agent.set_env("OKD_SERVER_URL", server_url)
+    agent.set_env("K3S_TOKEN", join_token)
+    agent.set_env("WG_IP", wg_ip)
+    agent.set_env("OKD_NFS_ENABLED", "false")
+    agent.set_env("OKD_EXTERNAL_API_ENABLED", "false")
+    agent.dump_env()
+
+    agent_cfg = build_k3s_agent_config(
+        wg_ip=wg_ip,
+        server_url=server_url,
+        join_token=join_token,
+        node_name=node_name,
+    )
+    write_yaml_atomic(state_dir / "k3s" / "agent-config.yaml", agent_cfg)
+
+
+def main() -> None:
+    request = json.load(sys.stdin)
+    module_id = os.environ["MODULE_ID"]
+    node_id = os.environ.get("NODE_ID", "1")
+    state_dir = get_state_dir(module_id)
+    wg_ip = _detect_wg_ip(node_id)
+
+    role = str(request.get("role") or os.environ.get("OKD_ROLE", "server")).strip().lower()
+    if role == "agent":
+        _configure_agent(request, state_dir, wg_ip)
+    else:
+        _configure_server(request, module_id, state_dir, wg_ip)
+
+
+if __name__ == "__main__":
+    main()
