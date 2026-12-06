@@ -4,7 +4,10 @@
     "upstream_name": "OKD / k3s",
     "description": {
       "en": "Lightweight containerized Kubernetes (k3s) with the OKD Web Console, OLM OperatorHub, Helm, and 1-click multi-node scaling over NethServer 8 WireGuard.",
-      "de": "Leichtgewichtiges containerisiertes Kubernetes (k3s) mit echter OKD Web Console, OLM OperatorHub, Helm und 1-Klick-Multi-Node-Erweiterung \u00fcber NethServer 8 WireGuard."
+      "de": "Leichtgewichtiges containerisiertes Kubernetes (k3s) mit echter OKD Web Console, OLM OperatorHub, Helm und 1-Klick-Multi-Node-Erweiterung \u00fcber NethServer 8 WireGuard.",
+      "fr": "Kubernetes conteneuris\u00e9 l\u00e9ger (k3s) avec la console Web OKD, OLM OperatorHub, Helm et l'extension multi-n\u0153uds en 1 clic sur le maillage WireGuard de NethServer 8.",
+      "it": "Kubernetes containerizzato leggero (k3s) con OKD Web Console, OLM OperatorHub, Helm e scalabilit\u00e0 multi-nodo in 1 clic sulla rete WireGuard di NethServer 8.",
+      "es": "Kubernetes ligero en contenedores (k3s) con la consola web OKD, OLM OperatorHub, Helm y escalado multinodo en 1 clic sobre la red WireGuard de NethServer 8."
     },
     "categories": [
       "development",
@@ -26,8 +29,32 @@
     "source": "ghcr.io/bls-isp/okd",
     "id": "okd",
     "logo": "logo.png",
-    "screenshots": [],
+    "screenshots": [
+      "screenshots/screen1-status.png",
+      "screenshots/screen2-nodes.png",
+      "screenshots/screen3-settings.png",
+      "screenshots/screen4-architecture.png"
+    ],
     "versions": [
+      {
+        "tag": "1.0.2",
+        "testing": false,
+        "labels": {
+          "org.opencontainers.image.source": "https://github.com/BLS-ISP/ns8-okd",
+          "org.opencontainers.image.title": "NethServer 8 OKD Module",
+          "org.opencontainers.image.description": "Lightweight containerized Kubernetes (k3s) with OKD Web Console, OLM, Helm, and 1-click multi-node scaling for NethServer 8",
+          "org.opencontainers.image.vendor": "BLS-ISP",
+          "org.opencontainers.image.licenses": "GPL-3.0-or-later",
+          "org.nethserver.name": "okd",
+          "org.nethserver.description": "Lightweight containerized Kubernetes (k3s) with OKD Web Console, OLM, Helm, and 1-click multi-node scaling for NethServer 8",
+          "org.nethserver.rootfull": "1",
+          "org.nethserver.max-per-node": "1",
+          "org.nethserver.min-core": "3.0.0",
+          "org.nethserver.tcp-ports-demand": "5",
+          "org.nethserver.authorizations": "traefik@any:routeadm node:fwadm cluster:accountconsumer",
+          "org.nethserver.images": "docker.io/rancher/k3s:v1.31.4-k3s1 quay.io/openshift/origin-console:4.17 ghcr.io/dexidp/dex:v2.41.1 docker.io/izdock/nfs-ganesha:15.12-23"
+        }
+      },
       {
         "tag": "1.0.1",
         "testing": false,
