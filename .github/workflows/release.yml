@@ -3,11 +3,12 @@ name: Release NS8 Module
 on:
   push:
     tags:
+      - "[0-9]*.[0-9]*.[0-9]*"
       - "v*"
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v1.0.1 or v1.0.1-testing.1)"
+        description: "Release tag (e.g. 1.0.2 or 1.0.2-testing.1)"
         required: true
         type: string
 
@@ -147,14 +148,18 @@ jobs:
             fi
           fi
 
-      - name: Generate NS8 Software Repository metadata (repodata.json) and logo
+      - name: Generate NS8 Software Repository metadata (repodata.json), logo, and screenshots
         env:
           REPO_OWNER: ${{ steps.meta.outputs.owner }}
           VERSION: ${{ steps.meta.outputs.version }}
           IS_PRERELEASE: ${{ steps.meta.outputs.is_prerelease }}
         run: |
           test -f ui/src/assets/module_default_logo.png
+          mkdir -p release-artifacts/screenshots
           cp ui/src/assets/module_default_logo.png release-artifacts/logo.png
+          if [ -d docs/screenshots ]; then
+            cp docs/screenshots/*.png release-artifacts/screenshots/ 2>/dev/null || true
+          fi
 
           python3 - <<'EOF'
           import json, os, pathlib
@@ -165,11 +170,17 @@ jobs:
           version = os.environ["VERSION"]
           is_testing = os.environ["IS_PRERELEASE"].lower() == "true"
 
+          screenshots_dir = pathlib.Path("release-artifacts/screenshots")
+          screenshots = [
+              f"screenshots/{p.name}"
+              for p in sorted(screenshots_dir.glob("*.png"))
+          ]
+
           image_repo = f"ghcr.io/{owner}/okd"
           metadata["id"] = "okd"
           metadata["source"] = image_repo
           metadata["logo"] = "logo.png"
-          metadata.setdefault("screenshots", [])
+          metadata["screenshots"] = screenshots
 
           new_entry = {
               "tag": version,
@@ -264,7 +275,7 @@ jobs:
             gh "${gh_args[@]}"
           fi
 
-      - name: Publish NS8 Software Repository (repodata.json & logo.png) to gh-pages
+      - name: Publish NS8 Software Repository (repodata.json, logo.png & screenshots) to gh-pages
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RAW_TAG: ${{ steps.meta.outputs.raw_tag }}
@@ -284,6 +295,12 @@ jobs:
           fi
           cp ../release-artifacts/repodata.json ./repodata.json
           cp ../release-artifacts/logo.png ./logo.png
+          if [ -d ../release-artifacts/screenshots ] && ls ../release-artifacts/screenshots/*.png >/dev/null 2>&1; then
+            rm -rf ./screenshots
+            mkdir -p ./screenshots
+            cp ../release-artifacts/screenshots/*.png ./screenshots/
+            git add screenshots
+          fi
           if [ -f ../ui/public/app-icon.svg ]; then
             cp ../ui/public/app-icon.svg ./okd-icon.svg
           fi
@@ -293,7 +310,7 @@ jobs:
             git add okd-icon.svg
           fi
           if ! git diff --cached --quiet; then
-            git commit -m "Publish NS8 repodata.json and logo.png for ${RAW_TAG}"
+            git commit -m "Publish NS8 repodata.json, logo.png, and screenshots for ${RAW_TAG}"
             git push origin gh-pages
           else
             echo "gh-pages already up to date."

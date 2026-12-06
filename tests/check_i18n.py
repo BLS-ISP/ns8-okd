@@ -169,8 +169,15 @@ def check_metadata() -> list[str]:
         errors.append("metadata.json: categories must include 'development' and 'system_administration'")
 
     desc = meta.get("description")
-    if not isinstance(desc, dict) or not desc.get("en") or not desc.get("de"):
-        errors.append("metadata.json: description must include non-empty 'en' and 'de' entries")
+    required_langs = ("en", "de", "fr", "it", "es")
+    if not isinstance(desc, dict) or any(not desc.get(lang) for lang in required_langs):
+        errors.append(
+            f"metadata.json: description must include non-empty {', '.join(required_langs)} entries"
+        )
+    elif len(desc["en"]) < 100:
+        errors.append(
+            f"metadata.json: description.en should be >= 100 chars for ns8-apps quality score (got {len(desc['en'])})"
+        )
 
     if not isinstance(meta.get("authors"), list) or len(meta["authors"]) == 0:
         errors.append("metadata.json: authors must be a non-empty list")

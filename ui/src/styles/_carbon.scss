@@ -171,6 +171,7 @@ body {
   border-radius: 9999px;
   font-size: 0.75rem;
   font-weight: 600;
+  white-space: nowrap;
 }
 
 .status-pill--ready {
@@ -194,11 +195,18 @@ body {
 }
 
 .form-section {
-  max-width: 44rem;
+  max-width: 64rem;
+}
+
+.settings-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+  gap: 1.5rem 2rem;
+  align-items: start;
 }
 
 .form-field {
-  margin-bottom: 1.25rem;
+  margin-bottom: 0.9rem;
 }
 
 .helper-text {
@@ -323,7 +331,7 @@ body {
 
 .okd-table th {
   text-align: left;
-  padding: 0.75rem 1rem;
+  padding: 0.65rem 0.65rem;
   background-color: #e0e0e0;
   font-weight: 600;
   color: #161616;
@@ -331,9 +339,10 @@ body {
 }
 
 .okd-table td {
-  padding: 0.75rem 1rem;
+  padding: 0.65rem 0.65rem;
   border-top: 1px solid #e0e0e0;
   vertical-align: middle;
+  white-space: nowrap;
 }
 
 .okd-table tbody tr:hover {

@@ -3,7 +3,10 @@
   "upstream_name": "OKD / k3s",
   "description": {
     "en": "Lightweight containerized Kubernetes (k3s) with the OKD Web Console, OLM OperatorHub, Helm, and 1-click multi-node scaling over NethServer 8 WireGuard.",
-    "de": "Leichtgewichtiges containerisiertes Kubernetes (k3s) mit echter OKD Web Console, OLM OperatorHub, Helm und 1-Klick-Multi-Node-Erweiterung über NethServer 8 WireGuard."
+    "de": "Leichtgewichtiges containerisiertes Kubernetes (k3s) mit echter OKD Web Console, OLM OperatorHub, Helm und 1-Klick-Multi-Node-Erweiterung über NethServer 8 WireGuard.",
+    "fr": "Kubernetes conteneurisé léger (k3s) avec la console Web OKD, OLM OperatorHub, Helm et l'extension multi-nœuds en 1 clic sur le maillage WireGuard de NethServer 8.",
+    "it": "Kubernetes containerizzato leggero (k3s) con OKD Web Console, OLM OperatorHub, Helm e scalabilità multi-nodo in 1 clic sulla rete WireGuard di NethServer 8.",
+    "es": "Kubernetes ligero en contenedores (k3s) con la consola web OKD, OLM OperatorHub, Helm y escalado multinodo en 1 clic sobre la red WireGuard de NethServer 8."
   },
   "categories": [
     "development",

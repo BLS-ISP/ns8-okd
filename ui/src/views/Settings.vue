@@ -90,160 +90,162 @@
             })
           "
           :showCloseButton="false"
-          class="mg-bottom-lg"
+          class="mg-bottom-md"
         />
 
-        <!-- Console Hostname -->
-        <div class="form-field">
-          <NsTextInput
-            ref="host"
-            v-model.trim="host"
-            :label="$t('settings.host_label')"
-            :placeholder="$t('settings.host_placeholder')"
-            :helperText="$t('settings.host_helper')"
-            :invalidMessage="error.host"
-            :disabled="loading.configureModule"
-            @input="onHostInput"
-          />
-        </div>
+        <div class="settings-grid">
+          <div>
+            <!-- Console Hostname -->
+            <div class="form-field">
+              <NsTextInput
+                ref="host"
+                v-model.trim="host"
+                :label="$t('settings.host_label')"
+                :placeholder="$t('settings.host_placeholder')"
+                :helperText="$t('settings.host_helper')"
+                :invalidMessage="error.host"
+                :disabled="loading.configureModule"
+                @input="onHostInput"
+              />
+            </div>
 
-        <!-- Wildcard Apps Domain -->
-        <div class="form-field">
-          <NsTextInput
-            ref="apps_domain"
-            v-model.trim="appsDomain"
-            :label="$t('settings.apps_domain_label')"
-            :placeholder="defaultAppsDomainPlaceholder"
-            :helperText="
-              $t('settings.apps_domain_helper', {
-                appsDomain: effectiveAppsDomain,
-              })
-            "
-            :invalidMessage="error.apps_domain"
-            :disabled="loading.configureModule"
-            @input="appsDomainCustomized = true"
-          />
-        </div>
+            <!-- Wildcard Apps Domain -->
+            <div class="form-field">
+              <NsTextInput
+                ref="apps_domain"
+                v-model.trim="appsDomain"
+                :label="$t('settings.apps_domain_label')"
+                :placeholder="defaultAppsDomainPlaceholder"
+                :helperText="
+                  $t('settings.apps_domain_helper', {
+                    appsDomain: effectiveAppsDomain,
+                  })
+                "
+                :invalidMessage="error.apps_domain"
+                :disabled="loading.configureModule"
+                @input="appsDomainCustomized = true"
+              />
+            </div>
 
-        <!-- Let's Encrypt -->
-        <div class="form-field">
-          <NsToggle
-            v-model="letsEncrypt"
-            value="letsEncrypt"
-            :label="$t('settings.lets_encrypt_label')"
-            :disabled="loading.configureModule"
-          >
-            <template slot="text-left">{{ $t("common.disabled") }}</template>
-            <template slot="text-right">{{ $t("common.enabled") }}</template>
-          </NsToggle>
-          <div class="helper-text">
-            {{ $t("settings.lets_encrypt_helper") }}
+            <!-- Let's Encrypt -->
+            <div class="form-field">
+              <NsToggle
+                v-model="letsEncrypt"
+                value="letsEncrypt"
+                :label="$t('settings.lets_encrypt_label')"
+                :disabled="loading.configureModule"
+              >
+                <template slot="text-left">{{ $t("common.disabled") }}</template>
+                <template slot="text-right">{{ $t("common.enabled") }}</template>
+              </NsToggle>
+              <div class="helper-text">
+                {{ $t("settings.lets_encrypt_helper") }}
+              </div>
+            </div>
+
+            <!-- Force HTTPS -->
+            <div class="form-field">
+              <NsToggle
+                v-model="http2https"
+                value="http2https"
+                :label="$t('settings.http2https_label')"
+                :disabled="loading.configureModule"
+              >
+                <template slot="text-left">{{ $t("common.disabled") }}</template>
+                <template slot="text-right">{{ $t("common.enabled") }}</template>
+              </NsToggle>
+              <div class="helper-text">
+                {{ $t("settings.http2https_helper") }}
+              </div>
+            </div>
           </div>
-        </div>
 
-        <!-- Force HTTPS -->
-        <div class="form-field">
-          <NsToggle
-            v-model="http2https"
-            value="http2https"
-            :label="$t('settings.http2https_label')"
-            :disabled="loading.configureModule"
-          >
-            <template slot="text-left">{{ $t("common.disabled") }}</template>
-            <template slot="text-right">{{ $t("common.enabled") }}</template>
-          </NsToggle>
-          <div class="helper-text">
-            {{ $t("settings.http2https_helper") }}
+          <div>
+            <!-- NS8 User Domain (LDAP/AD SSO via Dex) -->
+            <div class="form-field">
+              <label for="okd-user-domain" class="bx--label">
+                {{ $t("settings.user_domain_label") }}
+              </label>
+              <select
+                id="okd-user-domain"
+                v-model="userDomain"
+                class="bx--select-input"
+                style="width: 100%; background-color: #f4f4f4; border-bottom: 1px solid #8d8d8d"
+                :disabled="loading.configureModule || loading.listUserDomains"
+              >
+                <option value="">
+                  {{ $t("settings.user_domain_none") }}
+                </option>
+                <option
+                  v-for="dom in userDomains"
+                  :key="dom.name"
+                  :value="dom.name"
+                >
+                  {{ dom.name }} ({{ dom.schema || dom.location || "LDAP" }})
+                </option>
+              </select>
+              <div class="helper-text">
+                {{ $t("settings.user_domain_helper") }}
+              </div>
+            </div>
+
+            <!-- Admin Group (when User Domain is selected) -->
+            <div v-if="userDomain" class="form-field">
+              <NsTextInput
+                ref="admin_group"
+                v-model.trim="adminGroup"
+                :label="$t('settings.admin_group_label')"
+                :placeholder="$t('settings.admin_group_placeholder')"
+                :helperText="$t('settings.admin_group_helper')"
+                :invalidMessage="error.admin_group"
+                :disabled="loading.configureModule"
+              />
+            </div>
+
+            <!-- Shared Storage (Userspace NFS-Ganesha + CSI-Driver-NFS) -->
+            <div class="form-field">
+              <NsToggle
+                v-model="nfsEnabled"
+                value="nfsEnabled"
+                :label="$t('settings.nfs_enabled_label')"
+                :disabled="loading.configureModule"
+              >
+                <template slot="text-left">{{ $t("common.disabled") }}</template>
+                <template slot="text-right">{{ $t("common.enabled") }}</template>
+              </NsToggle>
+              <div class="helper-text">
+                {{ $t("settings.nfs_enabled_helper") }}
+              </div>
+            </div>
+
+            <!-- External Kubernetes API (:6443 via NS8 firewall) -->
+            <div class="form-field">
+              <NsToggle
+                v-model="externalApiEnabled"
+                value="externalApiEnabled"
+                :label="$t('settings.external_api_enabled_label')"
+                :disabled="loading.configureModule"
+              >
+                <template slot="text-left">{{ $t("common.disabled") }}</template>
+                <template slot="text-right">{{ $t("common.enabled") }}</template>
+              </NsToggle>
+              <div class="helper-text">
+                {{ $t("settings.external_api_enabled_helper") }}
+              </div>
+              <NsInlineNotification
+                v-if="externalApiEnabled"
+                kind="warning"
+                :title="$t('settings.external_api_warning_title')"
+                :description="$t('settings.external_api_warning_description')"
+                :showCloseButton="false"
+                class="mg-top-sm"
+              />
+            </div>
           </div>
-        </div>
-
-        <hr style="border: none; border-top: 1px solid #e0e0e0; margin: 1.5rem 0" />
-
-        <!-- NS8 User Domain (LDAP/AD SSO via Dex) -->
-        <div class="form-field">
-          <label for="okd-user-domain" class="bx--label">
-            {{ $t("settings.user_domain_label") }}
-          </label>
-          <select
-            id="okd-user-domain"
-            v-model="userDomain"
-            class="bx--select-input"
-            style="width: 100%; background-color: #f4f4f4; border-bottom: 1px solid #8d8d8d"
-            :disabled="loading.configureModule || loading.listUserDomains"
-          >
-            <option value="">
-              {{ $t("settings.user_domain_none") }}
-            </option>
-            <option
-              v-for="dom in userDomains"
-              :key="dom.name"
-              :value="dom.name"
-            >
-              {{ dom.name }} ({{ dom.schema || dom.location || "LDAP" }})
-            </option>
-          </select>
-          <div class="helper-text">
-            {{ $t("settings.user_domain_helper") }}
-          </div>
-        </div>
-
-        <!-- Admin Group (when User Domain is selected) -->
-        <div v-if="userDomain" class="form-field">
-          <NsTextInput
-            ref="admin_group"
-            v-model.trim="adminGroup"
-            :label="$t('settings.admin_group_label')"
-            :placeholder="$t('settings.admin_group_placeholder')"
-            :helperText="$t('settings.admin_group_helper')"
-            :invalidMessage="error.admin_group"
-            :disabled="loading.configureModule"
-          />
-        </div>
-
-        <hr style="border: none; border-top: 1px solid #e0e0e0; margin: 1.5rem 0" />
-
-        <!-- Shared Storage (Userspace NFS-Ganesha + CSI-Driver-NFS) -->
-        <div class="form-field">
-          <NsToggle
-            v-model="nfsEnabled"
-            value="nfsEnabled"
-            :label="$t('settings.nfs_enabled_label')"
-            :disabled="loading.configureModule"
-          >
-            <template slot="text-left">{{ $t("common.disabled") }}</template>
-            <template slot="text-right">{{ $t("common.enabled") }}</template>
-          </NsToggle>
-          <div class="helper-text">
-            {{ $t("settings.nfs_enabled_helper") }}
-          </div>
-        </div>
-
-        <!-- External Kubernetes API (:6443 via NS8 firewall) -->
-        <div class="form-field">
-          <NsToggle
-            v-model="externalApiEnabled"
-            value="externalApiEnabled"
-            :label="$t('settings.external_api_enabled_label')"
-            :disabled="loading.configureModule"
-          >
-            <template slot="text-left">{{ $t("common.disabled") }}</template>
-            <template slot="text-right">{{ $t("common.enabled") }}</template>
-          </NsToggle>
-          <div class="helper-text">
-            {{ $t("settings.external_api_enabled_helper") }}
-          </div>
-          <NsInlineNotification
-            v-if="externalApiEnabled"
-            kind="warning"
-            :title="$t('settings.external_api_warning_title')"
-            :description="$t('settings.external_api_warning_description')"
-            :showCloseButton="false"
-            class="mg-top-sm"
-          />
         </div>
 
         <!-- Submit -->
-        <div class="mg-top-lg">
+        <div class="mg-top-sm">
           <NsButton
             kind="primary"
             type="submit"

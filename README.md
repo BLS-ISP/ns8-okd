@@ -21,6 +21,18 @@
 
 ---
 
+## Screenshots
+
+| OKD Control Plane Status & Credentials | 1-Click Multi-Node Cluster Management |
+|---|---|
+| ![OKD Control Plane Status](docs/screenshots/screen1-status.png) | ![Multi-Node Cluster Management](docs/screenshots/screen2-nodes.png) |
+
+| Domain, TLS, AD/LDAP SSO & NFS Settings | Multi-Node NS8 WireGuard Architecture |
+|---|---|
+| ![OKD Settings](docs/screenshots/screen3-settings.png) | ![Architecture Overview](docs/screenshots/screen4-architecture.png) |
+
+---
+
 ## Architecture Overview
 
 ```text
