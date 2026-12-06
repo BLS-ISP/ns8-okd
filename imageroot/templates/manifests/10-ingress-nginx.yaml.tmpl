@@ -32,7 +32,7 @@ spec:
         https-port: "${INGRESS_HTTPS_PORT}"
         enable-ssl-passthrough: "false"
       config:
-        bind-address-ipv4: "127.0.0.1"
+        bind-address-ipv4: "${INGRESS_BIND_IP}"
         disable-ipv6: "true"
         use-forwarded-headers: "true"
         compute-full-forwarded-for: "true"

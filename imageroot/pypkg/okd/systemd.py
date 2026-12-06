@@ -248,6 +248,8 @@ def render_unit_files(
         "MODULE_ID": mid,
         "STATE_DIR": state_path.as_posix(),
         "OKD_HOST": str(env.get("OKD_HOST", "")).strip(),
+        "OKD_BIND_IP": str(env.get("OKD_BIND_IP") or "127.0.0.1").strip(),
+        "OKD_TRAEFIK_WG_IP": str(env.get("OKD_TRAEFIK_WG_IP") or "127.0.0.1").strip(),
         "WG_IP": str(env.get("WG_IP") or env.get("OKD_WG_IP") or "127.0.0.1").strip(),
         "TCP_PORT_CONSOLE": str(env.get("TCP_PORT_CONSOLE", "")).strip(),
         "TCP_PORT_DEX": str(env.get("TCP_PORT_DEX", "")).strip(),

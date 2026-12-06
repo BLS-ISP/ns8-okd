@@ -21,14 +21,14 @@ ExecStart=/usr/bin/podman run \
     --name ${MODULE_ID}-console \
     --pull=missing \
     --network=host \
-    --add-host=${OKD_HOST}:127.0.0.1 \
+    --add-host=${OKD_HOST}:${OKD_TRAEFIK_WG_IP} \
     -v ${STATE_DIR}/console/oidc-client-secret:/etc/console/oidc-client-secret:ro,z \
     -v ${STATE_DIR}/console/cookie-encryption-key:/etc/console/cookie-encryption-key:ro,z \
     -v ${STATE_DIR}/console/cookie-authentication-key:/etc/console/cookie-authentication-key:ro,z \
     ${CONSOLE_OIDC_CA_MOUNT}${ORIGIN_CONSOLE_IMAGE} \
     /opt/bridge/bin/bridge \
     --public-dir=/opt/bridge/static \
-    --listen=http://127.0.0.1:${TCP_PORT_CONSOLE} \
+    --listen=http://${OKD_BIND_IP}:${TCP_PORT_CONSOLE} \
     --base-address=https://${OKD_HOST} \
     --branding=okd \
     --k8s-mode=off-cluster \

@@ -141,6 +141,8 @@ class TestRenderUnitFiles:
         env = dict(sample_server_env)
         env["OKD_NFS_ENABLED"] = "true"
         env["OKD_OIDC_CA_FILE"] = str(ca_src)
+        env["OKD_BIND_IP"] = "10.5.4.2"
+        env["OKD_TRAEFIK_WG_IP"] = "10.5.4.1"
         env["NFS_GANESHA_IMAGE"] = "docker.io/izdock/nfs-ganesha:15.12-23"
 
         state_dir = tmp_path / "state"
@@ -165,9 +167,12 @@ class TestRenderUnitFiles:
         assert console_ca.is_file()
         assert k3s_ca.is_file()
         console_text = (systemd_dir / "okd1-console.service").read_text(encoding="utf-8")
+        assert "--listen=http://10.5.4.2:20001" in console_text
+        assert "--add-host=okd.example.com:10.5.4.1" in console_text
         assert "--user-auth-oidc-ca-file=/etc/console/oidc-ca.crt" in console_text
         assert "/console/oidc-ca.crt:/etc/console/oidc-ca.crt:ro,z" in console_text
         k3s_text = (systemd_dir / "okd1-k3s.service").read_text(encoding="utf-8")
+        assert "--add-host=okd.example.com:10.5.4.1" in k3s_text
         assert "/k3s/oidc-ca.crt:/etc/rancher/k3s/oidc-ca.crt:ro" in k3s_text
 
         # Re-rendering when OKD_OIDC_CA_FILE already points to console/oidc-ca.crt must not raise SameFileError

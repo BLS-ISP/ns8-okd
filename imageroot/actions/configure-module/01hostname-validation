@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -115,7 +116,24 @@ def main() -> None:
             ]
         )
 
+    traefik_instance = (
+        str(request.get("traefik_instance") or "").strip().removeprefix("module/")
+    )
+    if traefik_instance and not re.match(r"^[a-z0-9][a-z0-9_-]{0,62}$", traefik_instance):
+        _fail(
+            [
+                {
+                    "field": "traefik_instance",
+                    "parameter": "traefik_instance",
+                    "value": traefik_instance,
+                    "error": "invalid_traefik_instance",
+                }
+            ]
+        )
+
     prev_host = os.environ.get("OKD_HOST", "").strip().lower().rstrip(".")
+    # Skip route-collision check when host is unchanged (e.g. switching traefik_instance
+    # from local traefik2 to remote traefik1 for the same FQDN).
     if host != prev_host:
         in_use = False
         try:

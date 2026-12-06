@@ -146,6 +146,7 @@ def main() -> None:
         "admin_groups": admin_groups,
         "nfs_enabled": _as_bool(env, "OKD_NFS_ENABLED", False),
         "external_api_enabled": _as_bool(env, "OKD_EXTERNAL_API_ENABLED", False),
+        "traefik_instance": env.get("OKD_TRAEFIK_INSTANCE", "").strip().removeprefix("module/"),
     }
 
     payload_json = json.dumps(payload)

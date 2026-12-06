@@ -121,20 +121,55 @@ def _resolve_traefik_instance(node_id: str) -> str:
     return ""
 
 
+def _lookup_traefik_wg_ip(traefik_instance: str) -> str:
+    """Resolve the WireGuard IP of the NS8 node hosting ``traefik_instance``."""
+    inst = traefik_instance.strip().removeprefix("module/")
+    if not inst:
+        return ""
+    try:
+        rdb = agent.redis_connect(use_replica=True)
+        nid = _decode_redis(rdb.hget("cluster/module_node", inst))
+        if nid:
+            raw_ip = _decode_redis(rdb.hget(f"node/{nid}/vpn", "ip_address"))
+            if raw_ip:
+                cand = raw_ip.split("/", 1)[0].strip()
+                addr = ipaddress.ip_address(cand)
+                if addr.version == 4 and not addr.is_loopback:
+                    return cand
+    except Exception as exc:
+        print(
+            f"Warning: could not resolve WireGuard IP for Traefik {inst!r}: {exc}",
+            file=sys.stderr,
+        )
+    return ""
+
+
 def _sync_traefik_self_signed_ca(
     state_dir: Path,
     node_id: str,
+    is_remote: bool = False,
+    lets_encrypt: bool = True,
 ) -> tuple[str | None, str]:
     """Copy local Traefik's self-signed TLS certificate for combined OIDC CA trust.
 
-    Always checks for Traefik's certificate (even when ``lets_encrypt=True``) so
-    ``okd.systemd._prepare_oidc_ca`` can build a combined CA bundle containing
-    both system root CAs (Let's Encrypt ISRG Root) and Traefik's self-signed
-    certificate while ACME provisioning completes.
+    When using a remote Traefik instance with ``lets_encrypt=True``, clears any
+    stale local self-signed CA copy so k3s/console validate against system root
+    CAs (including Let's Encrypt ISRG Root).
 
     Returns ``(k3s_container_ca_path, host_console_ca_path)`` or ``(None, "")``.
     """
     console_ca_host = state_dir / "console" / "oidc-ca.pem"
+
+    if is_remote and lets_encrypt:
+        for stale in (
+            console_ca_host,
+            state_dir / "console" / "oidc-ca.crt",
+            state_dir / "k3s" / "oidc-ca.crt",
+            state_dir / "k3s" / "oidc-ca.pem",
+        ):
+            if stale.exists():
+                stale.unlink()
+        return None, ""
 
     traefik_inst = _resolve_traefik_instance(node_id)
     candidates: list[Path] = []
@@ -278,9 +313,36 @@ def _configure_server(
     local_admin_user = os.environ.get("LOCAL_ADMIN_USER") or "admin"
     server_url = f"https://{wg_ip}:6443" if wg_ip else f"https://{host}:6443"
     nfs_allowed_cidr = _detect_cluster_network()
+
+    # Resolve local vs remote Traefik ingress node over WireGuard wg0
+    prev_traefik = (
+        os.environ.get("OKD_TRAEFIK_INSTANCE", "").strip().removeprefix("module/")
+    )
+    if "traefik_instance" in request:
+        requested_traefik = (
+            str(request.get("traefik_instance") or "").strip().removeprefix("module/")
+        )
+    else:
+        requested_traefik = prev_traefik
+
+    local_traefik = _resolve_traefik_instance(node_id)
+    target_traefik = requested_traefik or local_traefik
+    is_remote_traefik = bool(
+        target_traefik and local_traefik and target_traefik != local_traefik
+    )
+    target_traefik_wg_ip = (
+        _lookup_traefik_wg_ip(target_traefik) if is_remote_traefik else ""
+    )
+    bind_ip = wg_ip if (is_remote_traefik and wg_ip) else "127.0.0.1"
+    traefik_wg_ip = (
+        target_traefik_wg_ip if (is_remote_traefik and target_traefik_wg_ip) else "127.0.0.1"
+    )
+
     k3s_oidc_ca_file, console_oidc_ca_file = _sync_traefik_self_signed_ca(
         state_dir=state_dir,
         node_id=node_id,
+        is_remote=is_remote_traefik,
+        lets_encrypt=lets_encrypt,
     )
 
     ingress_http_port = int(os.environ["TCP_PORT_INGRESS_HTTP"])
@@ -303,6 +365,10 @@ def _configure_server(
     agent.set_env("OKD_EXTERNAL_API_ENABLED", "true" if external_api_enabled else "false")
     agent.set_env("OKD_SERVER_MODULE_ID", module_id)
     agent.set_env("OKD_SERVER_URL", server_url)
+    agent.set_env("OKD_TRAEFIK_INSTANCE", requested_traefik)
+    agent.set_env("PREV_TRAEFIK_INSTANCE", prev_traefik)
+    agent.set_env("OKD_BIND_IP", bind_ip)
+    agent.set_env("OKD_TRAEFIK_WG_IP", traefik_wg_ip)
     agent.set_env("OKD_OIDC_CA_FILE", console_oidc_ca_file)
     agent.set_env("NFS_ALLOWED_CIDR", nfs_allowed_cidr)
     agent.set_env("WG_IP", wg_ip)
@@ -337,6 +403,7 @@ def _configure_server(
         local_admin_hash=local_admin_hash,
         ldap_cfg=ldap_cfg,
         dex_port=dex_port,
+        bind_ip=bind_ip,
     )
     write_yaml_atomic(state_dir / "dex" / "config.yaml", dex_cfg)
 
@@ -360,6 +427,7 @@ def _configure_server(
         wg_ip=wg_ip,
         nfs_port=nfs_port,
         ingress_https_port=ingress_https_port or None,
+        ingress_bind_ip=bind_ip,
     )
 
 

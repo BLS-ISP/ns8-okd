@@ -25,7 +25,7 @@ ExecStart=/usr/bin/podman run \
     --security-opt label=disable \
     --cgroupns=host \
     --network=host \
-    --add-host=${OKD_HOST}:127.0.0.1 \
+    --add-host=${OKD_HOST}:${OKD_TRAEFIK_WG_IP} \
     --tmpfs /run \
     --tmpfs /var/run \
     -e K3S_TOKEN \

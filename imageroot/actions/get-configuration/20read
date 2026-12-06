@@ -3,8 +3,10 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 from pathlib import Path
+from typing import Any
 
 _PYPKG = Path(__file__).resolve().parents[2] / "pypkg"
 if _PYPKG.is_dir():
@@ -14,12 +16,96 @@ elif os.environ.get("AGENT_INSTALL_DIR"):
 
 from okd.config import parse_admin_groups  # noqa: E402
 
+_TRAEFIK_MOD_RE = re.compile(r"^traefik\d+$")
+_DEFAULT_TRAEFIK_KEY_RE = re.compile(r"^node/(\d+)/default_instance/traefik$")
+
 
 def _as_bool(env_key: str, default: bool = False) -> bool:
     raw = os.environ.get(env_key)
     if raw is None:
         return default
     return raw.strip().lower() in ("1", "true", "yes", "on")
+
+
+def _decode(value: bytes | str | None) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, bytes):
+        return value.decode("utf-8", errors="replace").strip()
+    return str(value).strip()
+
+
+def _discover_traefik_instances() -> tuple[str, list[dict[str, Any]]]:
+    """Return ``(local_traefik_instance, available_traefik_instances)`` from Redis."""
+    node_id_raw = os.environ.get("NODE_ID", "1").strip()
+    local_node_id = int(node_id_raw) if node_id_raw.isdigit() else 1
+    local_traefik = ""
+    discovered: dict[str, int] = {}
+
+    try:
+        import agent
+
+        resolver = getattr(agent, "resolve_agent_id", None)
+        if callable(resolver):
+            try:
+                resolved = _decode(resolver("traefik@node"))
+                if resolved and resolved != "traefik@node":
+                    local_traefik = resolved.removeprefix("module/").strip()
+                    if local_traefik:
+                        discovered[local_traefik] = local_node_id
+            except Exception:
+                pass
+
+        rdb = agent.redis_connect(use_replica=True)
+
+        if not local_traefik:
+            raw_local = _decode(rdb.get(f"node/{local_node_id}/default_instance/traefik"))
+            if raw_local:
+                local_traefik = raw_local.removeprefix("module/").strip()
+                if local_traefik:
+                    discovered[local_traefik] = local_node_id
+
+        raw_mod_nodes = rdb.hgetall("cluster/module_node") or {}
+        for raw_mod, raw_nid in raw_mod_nodes.items():
+            mod_id = _decode(raw_mod)
+            nid_s = _decode(raw_nid)
+            if _TRAEFIK_MOD_RE.match(mod_id) and nid_s.isdigit():
+                discovered[mod_id] = int(nid_s)
+
+        for raw_key in rdb.keys("node/*/default_instance/traefik") or []:
+            key = _decode(raw_key)
+            match = _DEFAULT_TRAEFIK_KEY_RE.match(key)
+            if not match:
+                continue
+            nid = int(match.group(1))
+            inst = _decode(rdb.get(key)).removeprefix("module/").strip()
+            if inst:
+                discovered[inst] = nid
+                if nid == local_node_id and not local_traefik:
+                    local_traefik = inst
+
+        available: list[dict[str, Any]] = []
+        for inst, nid in discovered.items():
+            vpn_ip_raw = _decode(rdb.hget(f"node/{nid}/vpn", "ip_address"))
+            vpn_ip = vpn_ip_raw.split("/", 1)[0].strip() if vpn_ip_raw else ""
+            ui_name = (
+                _decode(rdb.get(f"node/{nid}/ui_name"))
+                or _decode(rdb.hget(f"node/{nid}/vpn", "endpoint")).split(":", 1)[0]
+                or f"node-{nid}"
+            )
+            available.append(
+                {
+                    "id": inst,
+                    "node_id": nid,
+                    "vpn_ip": vpn_ip,
+                    "ui_name": ui_name,
+                    "is_local": (nid == local_node_id) or (bool(local_traefik) and inst == local_traefik),
+                }
+            )
+        available.sort(key=lambda item: (item["node_id"], item["id"]))
+        return local_traefik, available
+    except Exception:
+        return local_traefik, []
 
 
 def main() -> None:
@@ -44,6 +130,11 @@ def main() -> None:
     )
     primary_admin_group = admin_groups[0] if admin_groups else ""
 
+    traefik_instance = (
+        os.environ.get("OKD_TRAEFIK_INSTANCE", "").strip().removeprefix("module/")
+    )
+    local_traefik_instance, available_traefik_instances = _discover_traefik_instances()
+
     # Security rule: NEVER include K3S_TOKEN, DEX_CLIENT_SECRET,
     # LOCAL_ADMIN_PASSWORD, or LOCAL_ADMIN_HASH in get-configuration output.
     config = {
@@ -64,6 +155,9 @@ def main() -> None:
         "wg_ip": wg_ip,
         "console_url": f"https://{host}" if host else "",
         "apps_wildcard_url": f"https://*.{apps_domain}" if apps_domain else "",
+        "traefik_instance": traefik_instance,
+        "local_traefik_instance": local_traefik_instance,
+        "available_traefik_instances": available_traefik_instances,
     }
 
     json.dump(config, sys.stdout)

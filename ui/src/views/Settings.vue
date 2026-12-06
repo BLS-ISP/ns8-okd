@@ -137,6 +137,35 @@
               />
             </div>
 
+            <!-- Multi-Node Traefik Instance Selector (Ingress) -->
+            <div class="form-field">
+              <cv-select
+                id="okd-traefik-instance"
+                v-model="traefikInstance"
+                :label="$t('settings.traefik_instance_label')"
+                :helper-text="$t('settings.traefik_instance_helper')"
+                :invalid-message="error.traefik_instance"
+                :disabled="loading.configureModule"
+              >
+                <cv-select-option value="">
+                  {{
+                    localTraefikInstance
+                      ? $t("settings.traefik_instance_default_named", {
+                          instance: localTraefikInstance,
+                        })
+                      : $t("settings.traefik_instance_default")
+                  }}
+                </cv-select-option>
+                <cv-select-option
+                  v-for="item in availableTraefikInstances"
+                  :key="item.id || item.instance"
+                  :value="item.id || item.instance"
+                >
+                  {{ formatTraefikOption(item) }}
+                </cv-select-option>
+              </cv-select>
+            </div>
+
             <!-- Let's Encrypt -->
             <div class="form-field">
               <NsToggle
@@ -349,6 +378,9 @@ export default {
       host: "",
       appsDomain: "",
       appsDomainCustomized: false,
+      traefikInstance: "",
+      localTraefikInstance: "",
+      availableTraefikInstances: [],
       letsEncrypt: true,
       http2https: true,
       userDomain: "",
@@ -376,6 +408,7 @@ export default {
         configureModule: "",
         host: "",
         apps_domain: "",
+        traefik_instance: "",
         admin_group: "",
         admin_groups: "",
       },
@@ -422,6 +455,23 @@ export default {
       if (!this.appsDomainCustomized) {
         this.appsDomain = this.host ? `apps.${this.host}` : "";
       }
+    },
+    formatTraefikOption(item) {
+      if (!item) {
+        return "";
+      }
+      const id = item.id || item.instance || "";
+      const nodeBase = item.ui_name
+        ? `${item.ui_name} (${this.$t("common.node")} ${item.node_id})`
+        : `${this.$t("common.node")} ${item.node_id}`;
+      const ipPart = item.vpn_ip ? ` (${item.vpn_ip})` : "";
+      const key = item.is_local
+        ? "settings.traefik_instance_option_local"
+        : "settings.traefik_instance_option_remote";
+      return this.$t(key, {
+        instance: id,
+        node: `${nodeBase}${ipPart}`,
+      });
     },
     onUserDomainChange() {
       this.error.listDomainGroups = "";
@@ -656,6 +706,17 @@ export default {
       this.appsDomainCustomized = Boolean(
         cfg.apps_domain && this.host && cfg.apps_domain !== `apps.${this.host}`
       );
+      this.traefikInstance =
+        typeof cfg.traefik_instance === "string" ? cfg.traefik_instance : "";
+      this.localTraefikInstance =
+        typeof cfg.local_traefik_instance === "string"
+          ? cfg.local_traefik_instance
+          : "";
+      this.availableTraefikInstances = Array.isArray(
+        cfg.available_traefik_instances
+      )
+        ? cfg.available_traefik_instances
+        : [];
       this.letsEncrypt =
         typeof cfg.lets_encrypt === "boolean" ? cfg.lets_encrypt : true;
       this.http2https =
@@ -786,6 +847,7 @@ export default {
         role: "server",
         host: this.host.toLowerCase(),
         apps_domain: (this.appsDomain || `apps.${this.host}`).toLowerCase(),
+        traefik_instance: this.traefikInstance || "",
         lets_encrypt: Boolean(this.letsEncrypt),
         http2https: Boolean(this.http2https),
         user_domain: this.userDomain || "",

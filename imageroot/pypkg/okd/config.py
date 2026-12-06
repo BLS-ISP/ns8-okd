@@ -725,11 +725,12 @@ def build_dex_config(
     ldap_cfg: dict[str, Any] | None = None,
     dex_port: int | None = None,
     web_http_addr: str | None = None,
+    bind_ip: str = "127.0.0.1",
 ) -> dict[str, Any]:
     """Build the Dex OIDC ``config.yaml`` dictionary.
 
-    Binds strictly to ``127.0.0.1:<dex_port>`` (for ``--network=host`` so Dex
-    reaches NS8 ``ldapproxy`` on host loopback without fixed telemetry ports).
+    Binds strictly to ``<bind_ip>:<dex_port>`` (``127.0.0.1`` for local Traefik
+    or ``wg_ip`` for remote Traefik over WireGuard, with no fixed telemetry port).
     """
     issuer_clean = issuer_url.strip().rstrip("/")
     if not issuer_clean:
@@ -741,15 +742,19 @@ def build_dex_config(
     if not local_admin_hash.startswith(("$2a$", "$2b$", "$2y$")):
         raise ValueError("local_admin_hash must be a valid bcrypt hash")
 
+    bind_clean = bind_ip.strip()
+    if not bind_clean:
+        raise ValueError("bind_ip must not be empty")
+
     if web_http_addr and web_http_addr.strip():
         http_listen = web_http_addr.strip()
     elif dex_port is not None:
         port_int = int(dex_port)
         if not (1 <= port_int <= 65535):
             raise ValueError(f"dex_port out of range: {dex_port}")
-        http_listen = f"127.0.0.1:{port_int}"
+        http_listen = f"{bind_clean}:{port_int}"
     else:
-        http_listen = "127.0.0.1:5556"
+        http_listen = f"{bind_clean}:5556"
 
     admin_user_id = str(
         uuid.uuid5(uuid.NAMESPACE_DNS, f"ns8-okd:{local_admin_email.strip().lower()}")
@@ -992,6 +997,7 @@ def render_manifests(
     nfs_port: int = 2049,
     ingress_https_port: int | None = None,
     admin_groups: list[str] | str | None = None,
+    ingress_bind_ip: str = "127.0.0.1",
 ) -> list[Path]:
     """Render k3s auto-deploy manifests into ``state_dir/k3s/server/manifests``.
 
@@ -1017,6 +1023,10 @@ def render_manifests(
     if not admin_email or not admin_email.strip():
         raise ValueError("admin_email must not be empty")
 
+    bind_ip_clean = ingress_bind_ip.strip()
+    if not bind_ip_clean:
+        raise ValueError("ingress_bind_ip must not be empty")
+
     if admin_groups is not None:
         resolved_groups = parse_admin_groups(
             admin_groups=admin_groups,
@@ -1034,9 +1044,10 @@ def render_manifests(
 
     written: list[Path] = []
 
-    # 1. ingress-nginx (bound strictly to 127.0.0.1 on allocated HTTP & HTTPS ports)
+    # 1. ingress-nginx (bound strictly to ingress_bind_ip on allocated HTTP & HTTPS ports)
     ingress_tmpl = (tmpl_dir / "10-ingress-nginx.yaml.tmpl").read_text(encoding="utf-8")
     ingress_content = Template(ingress_tmpl).safe_substitute(
+        INGRESS_BIND_IP=bind_ip_clean,
         INGRESS_HTTP_PORT=str(ingress_port),
         INGRESS_HTTPS_PORT=str(https_port),
     )

@@ -91,6 +91,13 @@ def _validate_module_id(module_id: str) -> str:
     return cleaned
 
 
+def _validate_backend_host(backend_host: str) -> str:
+    cleaned = backend_host.strip()
+    if not cleaned or any(ch in cleaned for ch in (" ", "/", "?", "#")) or "://" in cleaned:
+        raise ValueError(f"Invalid backend_host: {backend_host!r}")
+    return cleaned
+
+
 def _normalize_traefik_instance(traefik_instance: str) -> str:
     cleaned = traefik_instance.strip()
     if cleaned.startswith("module/"):
@@ -103,7 +110,7 @@ def _normalize_traefik_instance(traefik_instance: str) -> str:
 def route_instance_names(module_id: str) -> list[str]:
     """Return the NS8 Traefik ``set-route`` instance identifiers owned by this module."""
     mid = _validate_module_id(module_id)
-    return [f"{mid}-console", f"{mid}-dex"]
+    return [f"{mid}-console", f"{mid}-dex", f"{mid}-apps"]
 
 
 def build_console_route(
@@ -112,15 +119,17 @@ def build_console_route(
     console_port: int,
     lets_encrypt: bool,
     http2https: bool,
+    backend_host: str = "127.0.0.1",
 ) -> dict[str, object]:
     """Build the NS8 Traefik ``set-route`` payload for the OKD Web Console."""
     mid = _validate_module_id(module_id)
     normalized_host = _normalize_host(host)
     port = _validate_port(console_port)
+    backend = _validate_backend_host(backend_host)
 
     return {
         "instance": f"{mid}-console",
-        "url": f"http://127.0.0.1:{port}",
+        "url": f"http://{backend}:{port}",
         "host": normalized_host,
         "lets_encrypt": bool(lets_encrypt),
         "http2https": bool(http2https),
@@ -133,6 +142,7 @@ def build_dex_route(
     dex_port: int,
     lets_encrypt: bool = False,
     http2https: bool = True,
+    backend_host: str = "127.0.0.1",
 ) -> dict[str, object]:
     """Build the NS8 Traefik ``set-route`` payload for Dex OIDC under ``/dex``.
 
@@ -142,15 +152,43 @@ def build_dex_route(
     mid = _validate_module_id(module_id)
     normalized_host = _normalize_host(host)
     port = _validate_port(dex_port)
+    backend = _validate_backend_host(backend_host)
     _ = lets_encrypt
 
     return {
         "instance": f"{mid}-dex",
-        "url": f"http://127.0.0.1:{port}",
+        "url": f"http://{backend}:{port}",
         "host": normalized_host,
         "path": "/dex",
         "strip_prefix": False,
         "lets_encrypt": False,
+        "http2https": bool(http2https),
+    }
+
+
+def build_apps_host_route(
+    module_id: str,
+    apps_domain: str,
+    ingress_http_port: int,
+    lets_encrypt: bool,
+    http2https: bool,
+    backend_host: str = "127.0.0.1",
+) -> dict[str, object]:
+    """Build a standard NS8 Traefik ``set-route`` payload for ``apps_domain``.
+
+    Used when routing through a remote NS8 Traefik instance over WireGuard
+    where local dynamic config files cannot be written directly.
+    """
+    mid = _validate_module_id(module_id)
+    normalized_domain = _normalize_host(apps_domain)
+    port = _validate_port(ingress_http_port)
+    backend = _validate_backend_host(backend_host)
+
+    return {
+        "instance": f"{mid}-apps",
+        "url": f"http://{backend}:{port}",
+        "host": normalized_domain,
+        "lets_encrypt": bool(lets_encrypt),
         "http2https": bool(http2https),
     }
 
@@ -160,29 +198,31 @@ def build_apps_dynamic_config(
     apps_domain: str,
     ingress_http_port: int,
     http2https: bool,
+    backend_host: str = "127.0.0.1",
 ) -> str:
     """Build a Traefik v3 dynamic YAML config for ``*.<apps_domain>``.
 
-    NS8 Traefik's ``set-route`` action only supports literal FQDNs and paths,
-    so the wildcard apps router is provisioned as a managed dynamic YAML file
-    under ``/home/<traefik_instance>/.config/state/configs/<module_id>-apps.yml``.
+    Router names intentionally avoid the ``-https`` suffix because ``ns8-traefik``
+    ``list-routes`` parses every ``*-https@file`` router assuming a literal
+    ``Host(...)`` rule.
     """
     mid = _validate_module_id(module_id)
     normalized_domain = _normalize_host(apps_domain)
     port = _validate_port(ingress_http_port)
+    backend = _validate_backend_host(backend_host)
     escaped_domain = normalized_domain.replace(".", r"\.")
     rule = f"HostRegexp(`^.+\\.{escaped_domain}$`)"
     service_name = f"{mid}-apps"
 
-    http_router: dict[str, Any] = {
+    plain_router: dict[str, Any] = {
         "entryPoints": ["http"],
         "rule": rule,
         "service": service_name,
     }
     if http2https:
-        http_router["middlewares"] = ["http2https-redirectscheme"]
+        plain_router["middlewares"] = ["http2https-redirectscheme"]
 
-    https_router: dict[str, Any] = {
+    tls_router: dict[str, Any] = {
         "entryPoints": ["https"],
         "rule": rule,
         "service": service_name,
@@ -192,14 +232,14 @@ def build_apps_dynamic_config(
     doc: dict[str, Any] = {
         "http": {
             "routers": {
-                f"{mid}-apps-http": http_router,
-                f"{mid}-apps-https": https_router,
+                f"{mid}-apps-wildcard-plain": plain_router,
+                f"{mid}-apps-wildcard-tls": tls_router,
             },
             "services": {
                 service_name: {
                     "loadBalancer": {
                         "servers": [
-                            {"url": f"http://127.0.0.1:{port}"},
+                            {"url": f"http://{backend}:{port}"},
                         ],
                     },
                 },
@@ -209,10 +249,16 @@ def build_apps_dynamic_config(
     return dump_yaml(doc)
 
 
-def _apps_config_path(traefik_instance: str, module_id: str, base_dir: Path) -> Path:
+def _apps_config_paths(
+    traefik_instance: str,
+    module_id: str,
+    base_dir: Path,
+) -> tuple[Path, Path]:
+    """Return ``(managed_path, legacy_path)`` under Traefik's dynamic configs dir."""
     inst = _normalize_traefik_instance(traefik_instance)
     mid = _validate_module_id(module_id)
-    return Path(base_dir) / inst / ".config" / "state" / "configs" / f"{mid}-apps.yml"
+    configs_dir = Path(base_dir) / inst / ".config" / "state" / "configs"
+    return configs_dir / f"_{mid}-apps.yml", configs_dir / f"{mid}-apps.yml"
 
 
 def write_apps_dynamic_config(
@@ -222,15 +268,17 @@ def write_apps_dynamic_config(
     ingress_http_port: int,
     http2https: bool,
     base_dir: Path = Path("/home"),
+    backend_host: str = "127.0.0.1",
 ) -> Path:
-    """Atomically write the Traefik v3 wildcard apps dynamic YAML config."""
+    """Atomically write ``_<module_id>-apps.yml`` and remove any legacy ``<module_id>-apps.yml``."""
     inst = _normalize_traefik_instance(traefik_instance)
-    target = _apps_config_path(inst, module_id, base_dir)
+    target, legacy = _apps_config_paths(inst, module_id, base_dir)
     content = build_apps_dynamic_config(
         module_id=module_id,
         apps_domain=apps_domain,
         ingress_http_port=ingress_http_port,
         http2https=http2https,
+        backend_host=backend_host,
     )
     write_text_atomic(target, content, mode=0o644)
 
@@ -241,6 +289,9 @@ def write_apps_dynamic_config(
         except (KeyError, PermissionError, OSError):
             pass
 
+    if legacy.exists():
+        legacy.unlink()
+
     return target
 
 
@@ -249,9 +300,11 @@ def remove_apps_dynamic_config(
     module_id: str,
     base_dir: Path = Path("/home"),
 ) -> bool:
-    """Remove the managed Traefik v3 wildcard apps YAML file if present."""
-    target = _apps_config_path(traefik_instance, module_id, base_dir)
-    if target.exists():
-        target.unlink()
-        return True
-    return False
+    """Remove both ``_<module_id>-apps.yml`` and legacy ``<module_id>-apps.yml`` if present."""
+    target, legacy = _apps_config_paths(traefik_instance, module_id, base_dir)
+    removed = False
+    for path in (target, legacy):
+        if path.exists():
+            path.unlink()
+            removed = True
+    return removed

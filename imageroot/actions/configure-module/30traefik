@@ -14,19 +14,22 @@ elif os.environ.get("AGENT_INSTALL_DIR"):
 import agent  # noqa: E402
 import agent.tasks  # noqa: E402
 from okd.traefik import (  # noqa: E402
+    build_apps_host_route,
     build_console_route,
     build_dex_route,
+    remove_apps_dynamic_config,
+    route_instance_names,
     write_apps_dynamic_config,
 )
 
 
-def _resolve_traefik_agent_id() -> str:
+def _resolve_local_traefik_instance() -> str:
     resolver = getattr(agent, "resolve_agent_id", None)
     if callable(resolver):
         try:
             traefik_id = resolver("traefik@node")
-            if traefik_id:
-                return str(traefik_id)
+            if traefik_id and str(traefik_id) != "traefik@node":
+                return str(traefik_id).removeprefix("module/").strip()
         except Exception:
             pass
     node_id = os.environ.get("NODE_ID", "1")
@@ -35,9 +38,26 @@ def _resolve_traefik_agent_id() -> str:
     if isinstance(raw, bytes):
         raw = raw.decode("utf-8")
     if raw:
-        raw_s = str(raw).strip()
-        return raw_s if raw_s.startswith("module/") else f"module/{raw_s}"
-    raise RuntimeError("Could not resolve default traefik@node agent ID")
+        return str(raw).strip().removeprefix("module/").strip()
+    return ""
+
+
+def _delete_routes_best_effort(traefik_inst: str, instances: list[str]) -> None:
+    if not traefik_inst:
+        return
+    agent_id = f"module/{traefik_inst}"
+    for instance in instances:
+        try:
+            agent.tasks.run(
+                agent_id=agent_id,
+                action="delete-route",
+                data={"instance": instance},
+            )
+        except Exception as exc:
+            print(
+                f"Notice: delete-route {instance} on {agent_id} skipped: {exc}",
+                file=sys.stderr,
+            )
 
 
 def main() -> None:
@@ -57,10 +77,39 @@ def main() -> None:
     dex_port = int(os.environ["TCP_PORT_DEX"])
     ingress_port = int(os.environ["TCP_PORT_INGRESS_HTTP"])
 
-    traefik_id = _resolve_traefik_agent_id()
-    traefik_inst = traefik_id.removeprefix("module/").strip()
+    local_traefik = _resolve_local_traefik_instance()
+    requested_traefik = (
+        os.environ.get("OKD_TRAEFIK_INSTANCE", "").strip().removeprefix("module/")
+    )
+    prev_traefik = (
+        os.environ.get("PREV_TRAEFIK_INSTANCE", "").strip().removeprefix("module/")
+    )
 
-    # Register console (owns ACME for host) and dex (lets_encrypt=False) via ns8-traefik set-route
+    target_traefik = requested_traefik or local_traefik
+    if not target_traefik:
+        raise RuntimeError("Could not resolve target Traefik instance")
+
+    is_remote = bool(local_traefik and target_traefik != local_traefik)
+    wg_ip = os.environ.get("WG_IP", "").strip()
+    backend_host = wg_ip if (is_remote and wg_ip) else "127.0.0.1"
+
+    # Clean up previous Traefik instance when switching ingress nodes (and always
+    # clean up local Traefik routes + dynamic wildcard YAML when moving to remote).
+    stale_instances: list[str] = []
+    if prev_traefik and prev_traefik != target_traefik:
+        stale_instances.append(prev_traefik)
+    if is_remote and local_traefik and local_traefik not in stale_instances:
+        stale_instances.append(local_traefik)
+
+    all_route_names = route_instance_names(module_id)
+    for old_inst in stale_instances:
+        _delete_routes_best_effort(old_inst, all_route_names)
+        if old_inst == local_traefik:
+            remove_apps_dynamic_config(traefik_instance=local_traefik, module_id=module_id)
+
+    target_agent_id = f"module/{target_traefik}"
+
+    # Register console (owns ACME for host) and dex (lets_encrypt=False) via set-route
     routes = [
         build_console_route(
             module_id=module_id,
@@ -68,6 +117,7 @@ def main() -> None:
             console_port=console_port,
             lets_encrypt=lets_encrypt,
             http2https=http2https,
+            backend_host=backend_host,
         ),
         build_dex_route(
             module_id=module_id,
@@ -75,29 +125,47 @@ def main() -> None:
             dex_port=dex_port,
             lets_encrypt=False,
             http2https=http2https,
+            backend_host=backend_host,
         ),
     ]
 
+    if is_remote:
+        # Remote Traefik cannot share local filesystem configs; register apps host route via API
+        routes.append(
+            build_apps_host_route(
+                module_id=module_id,
+                apps_domain=apps_domain,
+                ingress_http_port=ingress_port,
+                lets_encrypt=lets_encrypt,
+                http2https=http2https,
+                backend_host=backend_host,
+            )
+        )
+
     for route_data in routes:
         response = agent.tasks.run(
-            agent_id=traefik_id,
+            agent_id=target_agent_id,
             action="set-route",
             data=route_data,
         )
         agent.assert_exp(
             response["exit_code"] == 0,
-            f"Traefik set-route failed for {route_data.get('instance')}: {response}",
+            f"Traefik set-route failed for {route_data.get('instance')} on {target_agent_id}: {response}",
         )
 
-    # Write managed Traefik v3 dynamic YAML for wildcard *.apps_domain
-    # (ns8-traefik set-route validates host as strict FQDN and rejects HostRegexp)
-    write_apps_dynamic_config(
-        traefik_instance=traefik_inst,
-        module_id=module_id,
-        apps_domain=apps_domain,
-        ingress_http_port=ingress_port,
-        http2https=http2https,
-    )
+    if not is_remote:
+        # Local Traefik: write Traefik v3 dynamic wildcard config (_<mid>-apps.yml,
+        # non-`-https` router names so ns8-traefik list-routes stays 100% valid)
+        # and remove any stale `<mid>-apps` set-route.
+        write_apps_dynamic_config(
+            traefik_instance=target_traefik,
+            module_id=module_id,
+            apps_domain=apps_domain,
+            ingress_http_port=ingress_port,
+            http2https=http2https,
+            backend_host="127.0.0.1",
+        )
+        _delete_routes_best_effort(target_traefik, [f"{module_id}-apps"])
 
 
 if __name__ == "__main__":

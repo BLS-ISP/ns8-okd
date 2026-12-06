@@ -16,7 +16,10 @@ import agent  # noqa: E402
 import agent.tasks  # noqa: E402
 from okd.config import get_state_dir  # noqa: E402
 from okd.systemd import stop_and_remove_services  # noqa: E402
-from okd.traefik import remove_apps_dynamic_config  # noqa: E402
+from okd.traefik import (  # noqa: E402
+    remove_apps_dynamic_config,
+    route_instance_names,
+)
 
 
 def _remove_podman_containers(module_id: str) -> None:
@@ -92,13 +95,13 @@ def _firewall_service_exists(service_name: str) -> bool:
     return False
 
 
-def _resolve_traefik_agent_id() -> str:
+def _resolve_local_traefik_instance() -> str:
     resolver = getattr(agent, "resolve_agent_id", None)
     if callable(resolver):
         try:
             traefik_id = resolver("traefik@node")
-            if traefik_id:
-                return str(traefik_id)
+            if traefik_id and str(traefik_id) != "traefik@node":
+                return str(traefik_id).removeprefix("module/").strip()
         except Exception:
             pass
     node_id = os.environ.get("NODE_ID", "1")
@@ -107,31 +110,41 @@ def _resolve_traefik_agent_id() -> str:
     if isinstance(raw, bytes):
         raw = raw.decode("utf-8")
     if raw:
-        raw_s = str(raw).strip()
-        return raw_s if raw_s.startswith("module/") else f"module/{raw_s}"
+        return str(raw).strip().removeprefix("module/").strip()
     return ""
 
 
 def _delete_traefik_routes(module_id: str) -> None:
     try:
-        traefik_id = _resolve_traefik_agent_id()
-        if not traefik_id:
-            return
-        traefik_inst = traefik_id.removeprefix("module/").strip()
+        local_traefik = _resolve_local_traefik_instance()
+        configured_traefik = (
+            os.environ.get("OKD_TRAEFIK_INSTANCE", "").strip().removeprefix("module/")
+        )
+        targets = list(dict.fromkeys([t for t in (configured_traefik, local_traefik) if t]))
+        all_route_names = route_instance_names(module_id)
 
-        for instance in (f"{module_id}-console", f"{module_id}-dex"):
-            response = agent.tasks.run(
-                agent_id=traefik_id,
-                action="delete-route",
-                data={"instance": instance},
-            )
-            if response.get("exit_code", 0) != 0:
-                print(
-                    f"Notice: delete-route for {instance} returned exit_code={response.get('exit_code')}",
-                    file=sys.stderr,
-                )
+        for traefik_inst in targets:
+            traefik_id = f"module/{traefik_inst}"
+            for instance in all_route_names:
+                try:
+                    response = agent.tasks.run(
+                        agent_id=traefik_id,
+                        action="delete-route",
+                        data={"instance": instance},
+                    )
+                    if response.get("exit_code", 0) != 0:
+                        print(
+                            f"Notice: delete-route for {instance} on {traefik_id} returned exit_code={response.get('exit_code')}",
+                            file=sys.stderr,
+                        )
+                except Exception as exc:
+                    print(
+                        f"Notice: delete-route for {instance} on {traefik_id} skipped: {exc}",
+                        file=sys.stderr,
+                    )
 
-        remove_apps_dynamic_config(traefik_instance=traefik_inst, module_id=module_id)
+        if local_traefik:
+            remove_apps_dynamic_config(traefik_instance=local_traefik, module_id=module_id)
     except Exception as exc:
         print(f"Warning: Traefik route cleanup encountered an error: {exc}", file=sys.stderr)
 

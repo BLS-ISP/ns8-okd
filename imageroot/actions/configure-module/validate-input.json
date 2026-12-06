@@ -71,6 +71,13 @@
       "description": "Open TCP port 6443 on the NS8 host public firewall for external kubectl access",
       "default": false
     },
+    "traefik_instance": {
+      "type": "string",
+      "title": "Traefik instance",
+      "description": "Optional NS8 Traefik module ID (e.g. traefik1 for remote ingress over WireGuard wg0; empty uses local traefik@node)",
+      "maxLength": 64,
+      "default": ""
+    },
     "server_module_id": {
       "type": "string",
       "title": "Control plane module ID",

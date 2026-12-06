@@ -94,6 +94,10 @@ def main() -> None:
         agent.set_env("OKD_APPS_DOMAIN", "")
         agent.set_env("OKD_EXTERNAL_API_ENABLED", "false")
         agent.set_env("OKD_OIDC_CA_FILE", "")
+        agent.set_env("OKD_TRAEFIK_INSTANCE", "")
+        agent.set_env("PREV_TRAEFIK_INSTANCE", "")
+        agent.set_env("OKD_BIND_IP", "127.0.0.1")
+        agent.set_env("OKD_TRAEFIK_WG_IP", "127.0.0.1")
         agent.set_env("OKD_SERVER_MODULE_ID", module_id)
         agent.set_env("OKD_SERVER_URL", f"https://{wg_ip}:6443" if wg_ip else "")
 

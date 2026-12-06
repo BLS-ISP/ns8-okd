@@ -194,6 +194,20 @@ class TestDexConfig:
         assert cfg["staticClients"][0]["id"] == "okd-console"
         assert "connectors" not in cfg
 
+        # Remote Traefik mode binds Dex on WireGuard IP
+        cfg_remote = config.build_dex_config(
+            issuer_url="https://okd.example.com/dex",
+            client_id="okd-console",
+            client_secret="secret123",
+            redirect_uri="https://okd.example.com/auth/callback",
+            local_admin_user="admin",
+            local_admin_email="admin@okd.example.com",
+            local_admin_hash=pw_hash,
+            dex_port=20002,
+            bind_ip="10.5.4.2",
+        )
+        assert cfg_remote["web"]["http"] == "10.5.4.2:20002"
+
     def test_build_dex_config_with_ad_ldap(self) -> None:
         pw_hash = config.hash_password_bcrypt("adminpass", rounds=4)
         cfg = config.build_dex_config(
@@ -268,6 +282,10 @@ class TestDexConfig:
         with pytest.raises(ValueError):
             config.build_dex_config(
                 "https://i", "id", "sec", "https://cb", "admin", "a@b.c", "$2b$10$abc", dex_port=99999
+            )
+        with pytest.raises(ValueError):
+            config.build_dex_config(
+                "https://i", "id", "sec", "https://cb", "admin", "a@b.c", "$2b$10$abc", bind_ip=""
             )
 
 
@@ -453,6 +471,27 @@ class TestGaneshaAndManifests:
         docs_empty = list(yaml.safe_load_all(rbac_path.read_text(encoding="utf-8")))
         assert len(docs_empty) == 1
         assert docs_empty[0]["metadata"]["name"] == "ns8-okd-local-admin"
+
+    def test_render_manifests_custom_ingress_bind_ip(self, tmp_path: Path) -> None:
+        config.render_manifests(
+            state_dir=tmp_path,
+            ingress_http_port=20003,
+            admin_email="admin@okd.example.com",
+            nfs_enabled=False,
+            ingress_https_port=20005,
+            ingress_bind_ip="10.5.4.2",
+        )
+        ingress_text = (tmp_path / "k3s/server/manifests/10-ingress-nginx.yaml").read_text(encoding="utf-8")
+        assert 'bind-address-ipv4: "10.5.4.2"' in ingress_text
+        assert 'healthCheckHost: "127.0.0.1"' in ingress_text
+
+        with pytest.raises(ValueError):
+            config.render_manifests(
+                state_dir=tmp_path,
+                ingress_http_port=20003,
+                admin_email="admin@okd.example.com",
+                ingress_bind_ip="",
+            )
 
     def test_render_manifests_validation(self, tmp_path: Path) -> None:
         with pytest.raises(ValueError):
