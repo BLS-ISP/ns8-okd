@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from string import Template
 
@@ -44,6 +45,36 @@ def _chmod_safe(path: Path, mode: int) -> None:
         os.chmod(path, mode)
     except OSError:
         pass
+
+
+def _ensure_raw_key_file(path: Path, num_bytes: int) -> None:
+    """Create a raw binary key file of exact length ``num_bytes`` if missing or wrong size.
+
+    Used for ``origin-console`` 4.17 ``--cookie-encryption-key-file`` (32 bytes)
+    and ``--cookie-authentication-key-file`` (64 bytes), which are read verbatim
+    via ``os.ReadFile`` with no base64 decoding or trailing newline.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if not (path.is_file() and path.stat().st_size == num_bytes):
+        fd, tmp_name = tempfile.mkstemp(
+            prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent)
+        )
+        tmp_path = Path(tmp_name)
+        try:
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(os.urandom(num_bytes))
+                fh.flush()
+                os.fsync(fh.fileno())
+            _chmod_safe(tmp_path, 0o600)
+            os.replace(tmp_path, path)
+        except BaseException:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise
+    _chmod_safe(path, 0o600)
+    _chown_safe(path)
 
 
 def _resolve_images(env: dict[str, str]) -> dict[str, str]:
@@ -192,11 +223,14 @@ def render_unit_files(
             _chmod_safe(dex_cfg_file, 0o600)
             _chown_safe(dex_cfg_file)
 
-        # Prepare UID 1001 Console secret directory & OIDC client secret file
+        # Prepare UID 1001 Console secret directory, OIDC secret & cookie keys
         console_dir = state_path / "console"
         console_dir.mkdir(parents=True, exist_ok=True)
         _chmod_safe(console_dir, 0o700)
         _chown_safe(console_dir)
+
+        _ensure_raw_key_file(console_dir / "cookie-encryption-key", 32)
+        _ensure_raw_key_file(console_dir / "cookie-authentication-key", 64)
 
         disk_secrets = read_secrets(state_path)
         dex_secret = env.get("DEX_CLIENT_SECRET") or disk_secrets.get("DEX_CLIENT_SECRET")

@@ -59,10 +59,25 @@ class TestRenderUnitFiles:
         assert (state_dir / "cni").is_dir()
         assert (state_dir / "dex" / "data").is_dir()
 
-        # Verify OIDC client secret file was written in state/console/
+        # Verify OIDC client secret & cookie session keys were written in state/console/
         secret_file = state_dir / "console" / "oidc-client-secret"
         assert secret_file.exists()
         assert secret_file.read_text(encoding="utf-8") == secret_val
+
+        enc_key_file = state_dir / "console" / "cookie-encryption-key"
+        auth_key_file = state_dir / "console" / "cookie-authentication-key"
+        assert enc_key_file in chowned
+        assert auth_key_file in chowned
+        enc_bytes = enc_key_file.read_bytes()
+        auth_bytes = auth_key_file.read_bytes()
+        assert len(enc_bytes) == 32
+        assert len(auth_bytes) == 64
+
+        # Re-render preserves existing valid keys; wrong-length key is regenerated
+        auth_key_file.write_bytes(b"short")
+        systemd.render_unit_files("okd1", "server", state_dir, env, systemd_dir)
+        assert enc_key_file.read_bytes() == enc_bytes
+        assert len(auth_key_file.read_bytes()) == 64
 
         for unit_path in written:
             raw = unit_path.read_bytes()
@@ -91,9 +106,13 @@ class TestRenderUnitFiles:
         assert "--k8s-mode-off-cluster-endpoint=https://127.0.0.1:6443" in console_text
         assert "--k8s-mode-off-cluster-skip-verify-tls=true" in console_text
         assert "--user-auth-oidc-token-scopes=email,groups,profile" in console_text
+        assert "--cookie-encryption-key-file=/etc/console/cookie-encryption-key" in console_text
+        assert "--cookie-authentication-key-file=/etc/console/cookie-authentication-key" in console_text
         assert "--k8s-auth=oidc" not in console_text
         assert "--user-auth-oidc-ca-file" not in console_text
         assert "/console/oidc-client-secret:/etc/console/oidc-client-secret:ro,z" in console_text
+        assert "/console/cookie-encryption-key:/etc/console/cookie-encryption-key:ro,z" in console_text
+        assert "/console/cookie-authentication-key:/etc/console/cookie-authentication-key:ro,z" in console_text
         assert "/readyz" not in console_text
         assert DEFAULT_IMAGES["console"] in console_text
 
