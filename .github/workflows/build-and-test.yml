@@ -188,19 +188,23 @@ jobs:
             if [[ "${rc}" != "0" ]]; then
               {
                 echo "=== FAILURE DIAGNOSTICS (rc=${rc}) ==="
-                if [[ -f "${SMOKE_ROOT}/step.log" ]]; then
-                  echo "--- step.log ---"
-                  tail -n 60 "${SMOKE_ROOT}/step.log" || true
-                fi
                 echo "--- podman ps -a ---"
                 sudo podman ps -a || true
+                echo "--- k3s nodes & pods ---"
+                sudo podman exec okd1-k3s k3s kubectl get nodes -o wide 2>&1 || true
+                sudo podman exec okd1-k3s k3s kubectl get nodes -o jsonpath='{range .items[*]}{.metadata.name}: {range .status.conditions[*]}{.type}={.status}({.reason}:{.message}) {end}{"\n"}{end}' 2>&1 || true
+                sudo podman exec okd1-k3s k3s kubectl get pods -A 2>&1 || true
                 for ctr in okd1-k3s okd1-dex okd1-console; do
-                  echo "--- podman logs ${ctr} ---"
-                  sudo podman logs --tail 60 "${ctr}" 2>&1 || true
+                  echo "--- podman logs ${ctr} (last 20) ---"
+                  sudo podman logs --tail 20 "${ctr}" 2>&1 || true
                 done
                 if [[ -f "${SMOKE_ROOT}/proxy.log" ]]; then
                   echo "--- tls proxy log ---"
-                  tail -n 30 "${SMOKE_ROOT}/proxy.log" || true
+                  tail -n 15 "${SMOKE_ROOT}/proxy.log" || true
+                fi
+                if [[ -f "${SMOKE_ROOT}/step.log" ]]; then
+                  echo "--- step.log (last 40) ---"
+                  tail -n 40 "${SMOKE_ROOT}/step.log" || true
                 fi
               } > "${DIAG_LOG}" 2>&1
               cat "${DIAG_LOG}" >&2
@@ -494,17 +498,19 @@ jobs:
           assert api_ok, "okd1-k3s API did not become ready within 120s"
 
           node_ready = False
+          last_nodes_out = ""
           for _ in range(45):
               res = subprocess.run(
                   ["/usr/bin/podman", "exec", "okd1-k3s", "k3s", "kubectl", "get", "nodes", "--no-headers"],
                   capture_output=True, text=True,
               )
-              if res.returncode == 0 and " Ready" in res.stdout:
+              last_nodes_out = f"rc={res.returncode} stdout={res.stdout.strip()!r} stderr={res.stderr.strip()!r}"
+              if res.returncode == 0 and any(line.split()[1] == "Ready" for line in res.stdout.splitlines() if len(line.split()) >= 2):
                   node_ready = True
                   print("okd1-k3s node Ready:", res.stdout.strip(), flush=True)
                   break
               time.sleep(2)
-          assert node_ready, "okd1-k3s node did not reach Ready"
+          assert node_ready, f"okd1-k3s node did not reach Ready: {last_nodes_out}"
 
           # 3. Start origin-console and verify it stays running and serves HTTP 200/302/303
           launch_unit("okd1-console.service")
