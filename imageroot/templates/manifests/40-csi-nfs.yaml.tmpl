@@ -15,6 +15,17 @@ spec:
     controller:
       replicas: 1
 ---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: okd-nfs-provisioner-secret
+  namespace: kube-system
+  labels:
+    app.kubernetes.io/managed-by: ns8-okd
+type: Opaque
+stringData:
+  mountOptions: "nfsvers=4.1,port=${NFS_PORT}"
+---
 apiVersion: storage.k8s.io/v1
 kind: StorageClass
 metadata:
@@ -26,6 +37,8 @@ parameters:
   server: "${WG_IP}"
   share: "/okd"
   mountPermissions: "0777"
+  csi.storage.k8s.io/provisioner-secret-name: okd-nfs-provisioner-secret
+  csi.storage.k8s.io/provisioner-secret-namespace: kube-system
 mountOptions:
   - nfsvers=4.1
   - port=${NFS_PORT}

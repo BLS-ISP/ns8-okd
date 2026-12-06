@@ -7,7 +7,9 @@ Wants=${MODULE_ID}-k3s.service
 [Service]
 Type=notify
 NotifyAccess=all
+EnvironmentFile=-${STATE_DIR}/agent.env
 EnvironmentFile=${STATE_DIR}/environment
+EnvironmentFile=-${STATE_DIR}/secrets.env
 ExecStartPre=/bin/rm -f %t/${MODULE_ID}-dex.pid %t/${MODULE_ID}-dex.ctr-id
 ExecStartPre=-/usr/bin/podman rm -f --ignore ${MODULE_ID}-dex
 ExecStart=/usr/bin/podman run \
@@ -18,9 +20,9 @@ ExecStart=/usr/bin/podman run \
     --replace \
     --name ${MODULE_ID}-dex \
     --pull=missing \
-    --publish 127.0.0.1:${TCP_PORT_DEX}:5556 \
-    -v ${STATE_DIR}/dex:/var/dex:Z \
-    -v ${STATE_DIR}/dex/config.yaml:/etc/dex/config.yaml:ro,Z \
+    --network=host \
+    -v ${STATE_DIR}/dex/data:/var/dex/data:z \
+    -v ${STATE_DIR}/dex/config.yaml:/etc/dex/config.yaml:ro,z \
     ${DEX_IMAGE} \
     dex serve /etc/dex/config.yaml
 ExecStop=/usr/bin/podman stop --ignore --cidfile %t/${MODULE_ID}-dex.ctr-id -t 15

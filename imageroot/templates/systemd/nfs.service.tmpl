@@ -7,6 +7,7 @@ Wants=${MODULE_ID}-k3s.service
 [Service]
 Type=notify
 NotifyAccess=all
+EnvironmentFile=-${STATE_DIR}/agent.env
 EnvironmentFile=${STATE_DIR}/environment
 ExecStartPre=/bin/rm -f %t/${MODULE_ID}-nfs.pid %t/${MODULE_ID}-nfs.ctr-id
 ExecStartPre=-/usr/bin/podman rm -f --ignore ${MODULE_ID}-nfs
@@ -18,13 +19,14 @@ ExecStart=/usr/bin/podman run \
     --replace \
     --name ${MODULE_ID}-nfs \
     --pull=missing \
+    --network=host \
     --cap-add=DAC_READ_SEARCH \
     --cap-add=SYS_RESOURCE \
-    --publish ${WG_IP}:${TCP_PORT_NFS}:${TCP_PORT_NFS}/tcp \
-    -v ${STATE_DIR}/nfs-data:/export:Z \
-    -v ${STATE_DIR}/ganesha/ganesha.conf:/etc/ganesha/ganesha.conf:ro,Z \
+    --entrypoint /usr/bin/ganesha.nfsd \
+    -v ${STATE_DIR}/nfs-data:/export:z \
+    -v ${STATE_DIR}/ganesha/ganesha.conf:/etc/ganesha/ganesha.conf:ro,z \
     ${NFS_GANESHA_IMAGE} \
-    ganesha.nfsd -F -L /dev/stderr -f /etc/ganesha/ganesha.conf
+    -F -L /dev/stdout -f /etc/ganesha/ganesha.conf
 ExecStop=/usr/bin/podman stop --ignore --cidfile %t/${MODULE_ID}-nfs.ctr-id -t 15
 ExecStopPost=/usr/bin/podman rm -f --ignore --cidfile %t/${MODULE_ID}-nfs.ctr-id
 Restart=on-failure

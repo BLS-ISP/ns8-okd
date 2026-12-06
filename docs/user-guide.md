@@ -38,7 +38,8 @@ Assume your NS8 Control Plane node is reachable at public/LAN IP `203.0.113.10` 
    - Enable **Request Let's Encrypt certificate** in **OKD → Settings**.
    - NS8 Traefik automatically obtains and renews a valid TLS certificate via HTTP-01 / TLS-ALPN-01.
 2. **Wildcard Apps Domain (`*.apps.okd.example.com`):**
-   - Because NS8 Traefik's built-in Let's Encrypt uses HTTP-01/TLS-ALPN-01 (which cannot issue wildcard `*.` certificates), the wildcard apps route is registered with `lets_encrypt: false`.
+   - `ns8-okd` manages a Traefik v3 dynamic route file at `/home/<traefik_instance>/.config/state/configs/<module_id>-apps.yml` using `HostRegexp` and `tls: {}`, forwarding to in-cluster `ingress-nginx` on `127.0.0.1` (avoiding any port 80/443 conflicts).
+   - Because NS8 Traefik's built-in Let's Encrypt uses HTTP-01/TLS-ALPN-01 (which cannot issue wildcard `*.` certificates), this wildcard route uses NS8 Traefik's uploaded wildcard certificate or default certificate.
    - **To serve trusted HTTPS for all `*.apps.*` workloads:**
      1. Obtain a wildcard certificate for `*.apps.okd.example.com` (for example via DNS-01 using Certbot/acme.sh or your internal CA).
      2. In NS8 Cluster Admin, go to **Settings → TLS certificates → Upload certificate** and select the Control Plane node.
@@ -61,7 +62,7 @@ Assume your NS8 Control Plane node is reachable at public/LAN IP `203.0.113.10` 
    - **Force HTTPS:** `On`
 4. Click **Save**.
    - `ns8-okd` validates that the hostname is not already used by another Traefik route.
-   - Starts `k3s` (`server`), deploys `ingress-nginx` (bound to `127.0.0.1`), installs **OLM v0.29.0 / OperatorHub**, starts **Dex OIDC** and the **OKD Web Console**, and waits until the Kubernetes API is ready.
+   - Starts `k3s` (`server`), deploys `ingress-nginx` (bound strictly to `127.0.0.1`), installs **OLM v0.46.0 / OperatorHub**, starts **Dex OIDC** and the **OKD Web Console**, and waits until the Kubernetes API is ready.
 5. Open **Status**:
    - Click **Open OKD Web Console**.
    - Copy the auto-generated **Local Admin Username** (`admin`) and **Password** to log in immediately via Dex.
@@ -97,7 +98,7 @@ You can scale your cluster across additional NS8 cluster nodes without etcd quor
 By default, Dex provides the local `admin` account (`staticPasswords`). You can additionally enable Single Sign-On against any NS8 **Samba Active Directory** or **OpenLDAP** user domain:
 
 1. In **OKD → Settings**, select your **NS8 User Domain** from the dropdown (populated via NS8 `list-user-domains`).
-2. Set **Kubernetes Admin Group** (default: `domain admins`). Any user in this LDAP/AD group is automatically granted `cluster-admin` privileges via the managed `ClusterRoleBinding`.
+2. Set **Kubernetes Admin Group** (default: `Domain Admins` for Active Directory). Any user in this LDAP/AD group is automatically granted `cluster-admin` privileges via the managed `ClusterRoleBinding`.
 3. Click **Save**.
    - `ns8-okd` queries NS8's internal `ldapproxy` endpoint (`127.0.0.1:<port>`), renders the Dex LDAP connector in `dex/config.yaml`, and restarts Dex and the OKD Console.
 4. When logging into the OKD Web Console, users can choose between **Local Admin** and **NS8 Directory (LDAP/AD)**.
@@ -191,9 +192,9 @@ You can deploy applications through:
 
 - Before Restic reads the state directory, `imageroot/bin/module-dump-state` performs a consistent online SQLite backup (`sqlite3.Connection.backup()`) of k3s's `state.db` into `state/backup/k3s-state.db`.
 - `imageroot/etc/state-include.conf` backs up:
-  - `state/environment`
-  - `state/backup/k3s-state.db`
-  - `state/k3s/server/tls`, `state/k3s/server/token`, `state/k3s/server/cred`
+  - `state/environment` and `state/secrets.env` (`0600` module credentials)
+  - `state/backup/` (consistent `k3s-state.db`, `dex.db`, and `k3s-token` snapshots)
+  - `state/k3s/server/tls`, `state/k3s/server/cred`
   - `state/dex`
   - `state/local-path`
   - `state/nfs-data`
@@ -211,8 +212,8 @@ Restore an `okd` Control Plane instance via **Cluster Admin → Backup → Resto
 Removing an `okd` instance via NS8 Software Center or `remove-module --no-preserve <module_id>` executes `destroy-module/20destroy`, which:
 1. Stops, disables, and removes all `/etc/systemd/system/<module_id>-*.service` units,
 2. Removes all `<module_id>-*` Podman containers,
-3. Deletes all three NS8 Traefik routes (`<module_id>-console`, `<module_id>-dex`, `<module_id>-apps`),
-4. Closes TCP `6443` in NS8 `fwadm` if external API access was enabled.
+3. Deletes NS8 Traefik routes (`<module_id>-console`, `<module_id>-dex`) and removes the managed wildcard Traefik dynamic config (`<module_id>-apps.yml`),
+4. Closes TCP `6443` in NS8 `fwadm` (`remove-public-service`) if external API access was enabled and unbinds user domains.
 
 ---
 

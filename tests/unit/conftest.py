@@ -24,6 +24,7 @@ def sample_server_env() -> dict[str, str]:
         "TCP_PORT_DEX": "20002",
         "TCP_PORT_INGRESS_HTTP": "20003",
         "TCP_PORT_NFS": "20004",
+        "TCP_PORT_INGRESS_HTTPS": "20005",
         "TCP_PORT_RESERVED": "20005",
         "OKD_NFS_ENABLED": "false",
         "DEX_CLIENT_SECRET": "super-secret-oidc-client-token",

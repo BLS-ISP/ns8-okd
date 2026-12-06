@@ -7,7 +7,9 @@ Wants=network-online.target
 [Service]
 Type=notify
 NotifyAccess=all
+EnvironmentFile=-${STATE_DIR}/agent.env
 EnvironmentFile=${STATE_DIR}/environment
+EnvironmentFile=-${STATE_DIR}/secrets.env
 ExecStartPre=/bin/rm -f %t/${MODULE_ID}-k3s.pid %t/${MODULE_ID}-k3s.ctr-id
 ExecStartPre=-/usr/bin/podman rm -f --ignore ${MODULE_ID}-k3s
 ExecStart=/usr/bin/podman run \
@@ -19,13 +21,22 @@ ExecStart=/usr/bin/podman run \
     --name ${MODULE_ID}-k3s \
     --pull=missing \
     --privileged \
+    --security-opt label=disable \
+    --cgroupns=host \
     --network=host \
+    --add-host=${OKD_HOST}:127.0.0.1 \
+    --tmpfs /run \
+    --tmpfs /var/run \
     -e K3S_TOKEN \
     -e KUBECONFIG=/var/lib/rancher/k3s/k3s.yaml \
-    -v ${STATE_DIR}/k3s:/var/lib/rancher/k3s:Z \
-    -v ${STATE_DIR}/k3s/config.yaml:/etc/rancher/k3s/config.yaml:ro,Z \
-    -v ${STATE_DIR}/local-path:/var/lib/rancher/k3s/storage:Z \
-    ${K3S_IMAGE} \
+    -v /sys/fs/cgroup:/sys/fs/cgroup:rw \
+    -v /lib/modules:/lib/modules:ro \
+    -v ${STATE_DIR}/kubelet:/var/lib/kubelet:rshared \
+    -v ${STATE_DIR}/cni:/var/lib/cni \
+    -v ${STATE_DIR}/k3s:/var/lib/rancher/k3s \
+    -v ${STATE_DIR}/k3s/config.yaml:/etc/rancher/k3s/config.yaml:ro \
+    -v ${STATE_DIR}/local-path:/var/lib/rancher/k3s/storage \
+    ${K3S_OIDC_CA_MOUNT}${K3S_IMAGE} \
     server --config=/etc/rancher/k3s/config.yaml
 ExecStop=/usr/bin/podman stop --ignore --cidfile %t/${MODULE_ID}-k3s.ctr-id -t 30
 ExecStopPost=/usr/bin/podman rm -f --ignore --cidfile %t/${MODULE_ID}-k3s.ctr-id

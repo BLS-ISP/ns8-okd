@@ -9,6 +9,9 @@ import router from "./router";
 import store from "./store";
 import "./styles/_carbon.scss";
 
+import enMessages from "../public/i18n/en/translation.json";
+import deMessages from "../public/i18n/de/translation.json";
+
 Vue.config.productionTip = false;
 Vue.prototype.axios = axios;
 
@@ -20,6 +23,15 @@ Vue.use(VueI18n);
 Object.keys(Filters).forEach((filterName) => {
   Vue.filter(filterName, Filters[filterName]);
 });
+
+// Guard window.parent.CONFIG so PageTitleService never throws when opened standalone
+try {
+  if (window.parent && !window.parent.CONFIG) {
+    window.parent.CONFIG = { PRODUCT_NAME: "NethServer 8" };
+  }
+} catch (err) {
+  // Ignore cross-origin parent frame access restrictions
+}
 
 function detectInitialLocale() {
   try {
@@ -43,36 +55,19 @@ function detectInitialLocale() {
   return navLang === "de" ? "de" : "en";
 }
 
-async function bootstrap() {
-  let enMessages = {};
-  let deMessages = {};
+const i18n = new VueI18n({
+  locale: detectInitialLocale(),
+  fallbackLocale: "en",
+  silentFallbackWarn: true,
+  messages: {
+    en: enMessages,
+    de: deMessages,
+  },
+});
 
-  try {
-    const [enRes, deRes] = await Promise.all([
-      axios.get("./i18n/en/translation.json"),
-      axios.get("./i18n/de/translation.json"),
-    ]);
-    enMessages = enRes.data || {};
-    deMessages = deRes.data || {};
-  } catch (err) {
-    console.error("Failed to load i18n translation bundles:", err);
-  }
-
-  const i18n = new VueI18n({
-    locale: detectInitialLocale(),
-    fallbackLocale: "en",
-    messages: {
-      en: enMessages,
-      de: deMessages,
-    },
-  });
-
-  new Vue({
-    router,
-    store,
-    i18n,
-    render: (h) => h(App),
-  }).$mount("#ns8-app");
-}
-
-bootstrap();
+new Vue({
+  router,
+  store,
+  i18n,
+  render: (h) => h(App),
+}).$mount("#ns8-app");

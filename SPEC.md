@@ -43,8 +43,8 @@
 | **OKD Web Console** | `quay.io/openshift/origin-console:4.17` | Echte OKD/OpenShift-Weboberfläche (`--k8s-mode=off-cluster`, `--user-auth=oidc`, `--k8s-auth=oidc`) |
 | **OIDC Identity Provider** | `ghcr.io/dexidp/dex:v2.41.1` | Lokaler Admin-Login + optionaler NS8-LDAP/AD-Connector (`ldapproxy`) |
 | **Cluster Ingress Controller** | `ingress-nginx` (via k3s HelmChart-Manifest) | Läuft im Cluster, lauscht ausschließlich auf `127.0.0.1:${TCP_PORT_INGRESS_HTTP}` (kein Port-80/443-Konflikt) |
-| **Operator Lifecycle Manager** | OLM `v0.29.0` (k3s Auto-Deploy Manifest) | OperatorHub + Operator-Management in der OKD Console |
-| **Shared Storage (optional)** | Userspace `nfs-ganesha` Container + `csi-driver-nfs` `v4.9.0` | `ReadWriteMany` (`okd-nfs-rwx`) über WireGuard ohne Host-Pakete |
+| **Operator Lifecycle Manager** | OLM `v0.46.0` (k3s Auto-Deploy Manifest via `docker.io/alpine/k8s:1.31.4`) | OperatorHub + Operator-Management in der OKD Console |
+| **Shared Storage (optional)** | Userspace `docker.io/izdock/nfs-ganesha:15.12-23` + `csi-driver-nfs` `v4.9.0` | `ReadWriteMany` (`okd-nfs-rwx`) über WireGuard ohne Host-Pakete |
 | **Cockpit Frontend UI** | Vue 2, `@nethserver/ns8-ui-lib`, `@carbon/vue`, `@carbon/icons-vue`, VueI18n (DE/EN) | Standardkonforme NS8-Weboberfläche (Status, Nodes, Settings) |
 | **CI/CD & Packaging** | `buildah` (`build-images.sh`), GitHub Actions, Robot Framework, `pytest` | Build nach `ghcr.io`, NS8-Software-Repo-Metadaten, E2E-Tests |
 
@@ -93,7 +93,7 @@ Internet / LAN (443/80)
   2. `TCP_PORT_DEX` — Dex OIDC (`127.0.0.1`)
   3. `TCP_PORT_INGRESS_HTTP` — Cluster Ingress HTTP (`127.0.0.1`)
   4. `TCP_PORT_NFS` — Userspace NFS-Ganesha (`${WG_IP}`, nur wenn aktiviert)
-  5. `TCP_PORT_RESERVED` — Reserve (z. B. Metriken / Health-Proxy)
+  5. `TCP_PORT_INGRESS_HTTPS` — Cluster Ingress HTTPS (`127.0.0.1`, kein Konflikt mit Host-Port 443)
 - `org.nethserver.authorizations=traefik@any:routeadm node:fwadm cluster:accountconsumer`
 - `org.nethserver.images=...` (alle gepinnten Container-Images: `k3s`, `origin-console`, `dex`, `nfs-ganesha`)
 
@@ -101,7 +101,7 @@ Internet / LAN (443/80)
 
 | Action | Rolle | Zweck |
 |---|---|---|
-| `create-module` | beide | Initialisiert Verzeichnisse (`/var/lib/nethserver/${MODULE_ID}/state`), generiert Secrets (`K3S_TOKEN`, `DEX_CLIENT_SECRET`, lokales Admin-Passwort + bcrypt-Hash), weist `TCP_PORT_*` zu, `agent.dump_env()` |
+| `create-module` | beide | Initialisiert Verzeichnisse (`/var/lib/nethserver/${MODULE_ID}/state`), generiert Secrets (`K3S_TOKEN`, `DEX_CLIENT_SECRET`, lokales Admin-Passwort + bcrypt-Hash) in `state/secrets.env` (`0600`), weist `TCP_PORT_*` zu, `agent.dump_env()` |
 | `configure-module` | beide | **Server:** Validiert Hostname-Kollision (`01hostname-validation`), schreibt `k3s/config.yaml`, `dex/config.yaml`, Auto-Deploy-Manifeste (Ingress, OLM, RBAC, optional CSI-NFS), rendert Systemd-Units, registriert NS8-Traefik-Routen, startet Services & wartet auf API-Readiness.<br>**Agent:** Validiert `server_url` & `join_token`, schreibt `k3s/agent-config.yaml`, rendert `${MODULE_ID}-k3s.service`, startet Agent & verifiziert Node-Join. |
 | `get-configuration` | beide | Gibt Modulkonfiguration zurück (`role`, `host`, `apps_domain`, `lets_encrypt`, `http2https`, `user_domain`, `admin_group`, `nfs_enabled`, `external_api_enabled`, `server_module_id`, `local_admin_user`, Statusflags — niemals Klartext-Secrets außer per expliziter Abruf-Action). |
 | `get-credentials` | server | Gibt das herunterladbare `kubeconfig` (mit TLS-CA und Server-Endpoint), den lokalen Admin-Benutzernamen/Passwort sowie den Worker-Join-Payload (`server_url`, `join_token`) für den angemeldeten NS8-Admin zurück. |

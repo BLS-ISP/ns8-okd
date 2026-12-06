@@ -1,6 +1,7 @@
 <template>
   <div id="ns8-app" class="ns-app-container">
     <AppSideMenu />
+    <AppMobileSideMenu />
     <main class="ns-main-content">
       <router-view />
     </main>
@@ -8,58 +9,125 @@
 </template>
 
 <script>
-import { mapState, mapMutations } from "vuex";
-import { TaskService, UtilService, StorageService } from "@nethserver/ns8-ui-lib";
+import { mapState, mapActions } from "vuex";
+import {
+  QueryParamService,
+  TaskService,
+  UtilService,
+  StorageService,
+} from "@nethserver/ns8-ui-lib";
 import to from "@/utils/to";
 import AppSideMenu from "@/components/AppSideMenu.vue";
+import AppMobileSideMenu from "@/components/AppMobileSideMenu.vue";
+
+const VALID_PAGES = ["status", "nodes", "settings", "about"];
 
 export default {
   name: "App",
   components: {
     AppSideMenu,
+    AppMobileSideMenu,
   },
-  mixins: [TaskService, UtilService, StorageService],
+  mixins: [QueryParamService, TaskService, UtilService, StorageService],
   computed: {
-    ...mapState(["instanceName", "instanceLabel", "core"]),
+    ...mapState(["instanceName", "instanceLabel", "core", "isAppSideMenuShown"]),
   },
   created() {
     const core = window.parent && window.parent.core ? window.parent.core : null;
     this.setCoreInStore(core);
 
+    if (core && core.$root) {
+      core.$root.$on("toggleMobileSideMenu", this.toggleMobileSideMenu);
+    }
+
+    // Listen for route changes dispatched by QueryParamService
+    window.addEventListener("changeRoute", this.onChangeRoute);
+
+    // Sync initial page query parameter from NS8 parent URL
+    const initialPage = this.detectInitialPage(core);
+    if (initialPage && this.$route.path !== `/${initialPage}`) {
+      this.$router.replace(`/${initialPage}`).catch(() => {});
+    }
+
     const instanceName = this.detectInstanceName(core);
     this.setInstanceNameInStore(instanceName);
 
-    if (core && core.$root) {
-      core.$root.$on("changeLocale", this.onCoreLocaleChange);
-    }
-
-    this.syncPageFromQuery();
-
     if (core && instanceName) {
       this.listInstalledModules();
+    } else {
+      this.setFirstLoadCompleteInStore(true);
     }
   },
   beforeDestroy() {
     if (this.core && this.core.$root) {
-      this.core.$root.$off("changeLocale", this.onCoreLocaleChange);
+      this.core.$root.$off("toggleMobileSideMenu", this.toggleMobileSideMenu);
     }
+    window.removeEventListener("changeRoute", this.onChangeRoute);
   },
   methods: {
-    ...mapMutations([
+    ...mapActions([
       "setInstanceNameInStore",
       "setInstanceLabelInStore",
       "setCoreInStore",
       "setModuleImageInStore",
+      "setAppSideMenuShownInStore",
+      "setFirstLoadCompleteInStore",
     ]),
+    toggleMobileSideMenu() {
+      this.setAppSideMenuShownInStore(!this.isAppSideMenuShown);
+    },
+    onChangeRoute(e) {
+      const requestedPage = e && e.detail ? String(e.detail) : "";
+      if (
+        VALID_PAGES.includes(requestedPage) &&
+        this.$route.path !== `/${requestedPage}`
+      ) {
+        this.$router.replace(`/${requestedPage}`).catch(() => {});
+      }
+    },
+    detectInitialPage(core) {
+      if (core) {
+        try {
+          const page = this.getPage();
+          if (page && VALID_PAGES.includes(page)) {
+            return page;
+          }
+        } catch (err) {
+          console.warn("Unable to read page from QueryParamService:", err);
+        }
+      }
+      return "status";
+    },
     detectInstanceName(core) {
+      // 1. Upstream NS8 Core exposes route param `appId` on `/apps/:appId`
       try {
-        if (core && core.$route && core.$route.params && core.$route.params.appName) {
-          return core.$route.params.appName;
+        if (core && core.$route && core.$route.params && core.$route.params.appId) {
+          return core.$route.params.appId;
         }
       } catch (err) {
-        console.warn("Unable to read appName from parent core route:", err);
+        console.warn("Unable to read appId from parent core route:", err);
       }
 
+      // 2. Parse parent URL hash (#/apps/okd1?page=status)
+      try {
+        if (window.parent && window.parent.location && window.parent.location.hash) {
+          const match = /#\/apps\/([a-zA-Z0-9_-]+)/.exec(
+            window.parent.location.hash
+          );
+          if (match && match[1]) {
+            return match[1];
+          }
+        }
+      } catch (err) {
+        console.warn("Unable to read parent location hash:", err);
+      }
+
+      // 3. When running inside NS8 Core, never silently fall back to a hardcoded instance
+      if (core) {
+        return "";
+      }
+
+      // 4. Standalone local dev preview fallbacks
       const params = new URLSearchParams(window.location.search);
       if (params.get("instance")) {
         return params.get("instance");
@@ -70,30 +138,7 @@ export default {
         return pathMatch[1];
       }
 
-      return "okd1";
-    },
-    syncPageFromQuery() {
-      try {
-        const parentQuery =
-          this.core && this.core.$route && this.core.$route.query
-            ? this.core.$route.query
-            : null;
-        const page = parentQuery && parentQuery.page ? parentQuery.page : "";
-        if (page && ["status", "nodes", "settings", "about"].includes(page)) {
-          if (this.$route.path !== `/${page}`) {
-            this.$router.replace(`/${page}`);
-          }
-        }
-      } catch (err) {
-        console.warn("Unable to sync page query:", err);
-      }
-    },
-    onCoreLocaleChange(locale) {
-      if (!locale) {
-        return;
-      }
-      const normalized = String(locale).toLowerCase().slice(0, 2);
-      this.$i18n.locale = normalized === "de" ? "de" : "en";
+      return "";
     },
     async listInstalledModules() {
       const taskAction = "list-installed-modules";
@@ -125,14 +170,16 @@ export default {
           err,
           this.$t("task.cannot_create_task", { action: taskAction })
         );
+        this.setFirstLoadCompleteInStore(true);
       }
     },
     listInstalledModulesAborted(taskResult, taskContext) {
       console.error(`${taskContext.action} aborted`, taskResult);
       this.createErrorNotificationForApp(
-        new Error(this.$t("error.cannot_retrieve_installed_modules")),
+        taskResult,
         this.$t("error.cannot_retrieve_installed_modules")
       );
+      this.setFirstLoadCompleteInStore(true);
     },
     listInstalledModulesCompleted(taskContext, taskResult) {
       const modules = (taskResult && taskResult.output) || {};
@@ -145,9 +192,11 @@ export default {
           instances.forEach((inst) => {
             if (inst && inst.id === this.instanceName) {
               foundInstance = inst;
-              foundSource = inst.version
-                ? `${inst.source}:${inst.version}`
-                : inst.source || "";
+              const baseSource = inst.source || appKey || "";
+              foundSource =
+                baseSource && inst.version
+                  ? `${baseSource}:${inst.version}`
+                  : baseSource;
             }
           });
         }
@@ -158,7 +207,10 @@ export default {
         if (foundSource) {
           this.setModuleImageInStore(foundSource);
         }
+      } else {
+        this.setInstanceLabelInStore("");
       }
+      this.setFirstLoadCompleteInStore(true);
     },
   },
 };

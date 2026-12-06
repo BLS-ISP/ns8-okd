@@ -15,6 +15,7 @@ spec:
       kind: DaemonSet
       hostNetwork: true
       dnsPolicy: ClusterFirstWithHostNet
+      healthCheckHost: "127.0.0.1"
       hostPort:
         enabled: false
       service:
@@ -25,12 +26,14 @@ spec:
         default: true
       containerPort:
         http: ${INGRESS_HTTP_PORT}
+        https: ${INGRESS_HTTPS_PORT}
       extraArgs:
-        bind-address: "127.0.0.1"
         http-port: "${INGRESS_HTTP_PORT}"
-        https-port: "0"
+        https-port: "${INGRESS_HTTPS_PORT}"
         enable-ssl-passthrough: "false"
       config:
+        bind-address-ipv4: "127.0.0.1"
+        disable-ipv6: "true"
         use-forwarded-headers: "true"
         compute-full-forwarded-for: "true"
         use-proxy-protocol: "false"

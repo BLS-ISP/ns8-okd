@@ -30,7 +30,7 @@ def _decode(value: bytes | str | None) -> str:
 
 
 def _collect_ns8_nodes() -> list[dict[str, Any]]:
-    rdb = agent.redis_connect()
+    rdb = agent.redis_connect(use_replica=True)
 
     # Map node_id -> okd module_id installed on that node
     node_to_okd: dict[int, str] = {}
@@ -55,8 +55,7 @@ def _collect_ns8_nodes() -> list[dict[str, Any]]:
         vpn_ip = vpn_ip_raw.split("/", 1)[0] if vpn_ip_raw else ""
 
         hostname = (
-            _decode(rdb.get(f"node/{nid}/hostname"))
-            or _decode(rdb.get(f"node/{nid}/ui_name"))
+            _decode(rdb.get(f"node/{nid}/ui_name"))
             or _decode(rdb.hget(key, "endpoint")).split(":", 1)[0]
             or f"node-{nid}"
         )
@@ -92,12 +91,22 @@ def main() -> None:
         sys.exit(2)
 
     module_id = os.environ["MODULE_ID"]
+    configured = os.environ.get("OKD_CONFIGURED", "false").strip().lower() == "true"
     available_ns8_nodes = _collect_ns8_nodes()
 
     by_ip = {n["vpn_ip"]: n for n in available_ns8_nodes if n.get("vpn_ip")}
     by_hostname = {n["hostname"].lower(): n for n in available_ns8_nodes if n.get("hostname")}
 
-    k8s_nodes = get_nodes(module_id)
+    k8s_nodes: list[dict[str, Any]] = []
+    if configured:
+        try:
+            k8s_nodes = get_nodes(module_id)
+        except Exception as exc:
+            print(
+                f"Notice: could not query k3s nodes for {module_id} (cluster may be stopped): {exc}",
+                file=sys.stderr,
+            )
+
     enriched_nodes: list[dict[str, Any]] = []
     for node in k8s_nodes:
         internal_ip = str(node.get("internal_ip") or "")

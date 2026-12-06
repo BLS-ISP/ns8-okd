@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
+import shutil
 import socket
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -23,7 +26,9 @@ from okd.config import (  # noqa: E402
     generate_secret,
     get_state_dir,
     hash_password_bcrypt,
+    read_secrets,
     render_manifests,
+    write_secrets,
     write_text_atomic,
     write_yaml_atomic,
 )
@@ -37,15 +42,127 @@ def _decode_redis(value: bytes | str | None) -> str:
     return str(value).strip()
 
 
+def _has_wg0() -> bool:
+    try:
+        cp = subprocess.run(
+            ["ip", "-4", "-j", "addr", "show", "wg0"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        return cp.returncode == 0 and bool(cp.stdout.strip())
+    except OSError:
+        return False
+
+
 def _detect_wg_ip(node_id: str) -> str:
     try:
-        rdb = agent.redis_connect()
+        rdb = agent.redis_connect(use_replica=True)
         raw_ip = _decode_redis(rdb.hget(f"node/{node_id}/vpn", "ip_address"))
         if raw_ip:
-            return raw_ip.split("/", 1)[0]
+            cand = raw_ip.split("/", 1)[0].strip()
+            addr = ipaddress.ip_address(cand)
+            if addr.version == 4 and not addr.is_loopback:
+                return cand
     except Exception as exc:  # pragma: no cover - defensive runtime fallback
         print(f"Warning: could not read WireGuard IP from Redis: {exc}", file=sys.stderr)
+
+    try:
+        cp = subprocess.run(
+            ["ip", "-4", "-j", "addr", "show", "wg0"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if cp.returncode == 0 and cp.stdout.strip():
+            ifaces = json.loads(cp.stdout)
+            for iface in ifaces if isinstance(ifaces, list) else []:
+                for ai in iface.get("addr_info", []) if isinstance(iface, dict) else []:
+                    cand = str(ai.get("local") or "").strip()
+                    if not cand:
+                        continue
+                    addr = ipaddress.ip_address(cand)
+                    if addr.version == 4 and not addr.is_loopback:
+                        return cand
+    except (OSError, ValueError, json.JSONDecodeError):
+        pass
+
     return os.environ.get("WG_IP", "").strip()
+
+
+def _detect_cluster_network() -> str:
+    try:
+        rdb = agent.redis_connect(use_replica=True)
+        net = _decode_redis(rdb.get("cluster/network"))
+        if net:
+            return net
+    except Exception as exc:
+        print(f"Warning: could not read cluster/network from Redis: {exc}", file=sys.stderr)
+    return "10.5.4.0/24"
+
+
+def _resolve_traefik_instance(node_id: str) -> str:
+    resolver = getattr(agent, "resolve_agent_id", None)
+    if callable(resolver):
+        try:
+            resolved = resolver("traefik@node")
+            if resolved:
+                return str(resolved).removeprefix("module/").strip()
+        except Exception:
+            pass
+    try:
+        rdb = agent.redis_connect(use_replica=True)
+        raw = _decode_redis(rdb.get(f"node/{node_id}/default_instance/traefik"))
+        if raw:
+            return raw.removeprefix("module/").strip()
+    except Exception:
+        pass
+    return ""
+
+
+def _sync_traefik_self_signed_ca(
+    state_dir: Path,
+    node_id: str,
+    lets_encrypt: bool,
+) -> tuple[str | None, str]:
+    """Copy Traefik's default TLS certificate when Let's Encrypt is disabled.
+
+    Returns ``(k3s_container_ca_path, host_console_ca_path)`` or ``(None, "")``.
+    ``okd.systemd.render_unit_files`` mirrors ``OKD_OIDC_CA_FILE`` into
+    ``state/k3s/oidc-ca.crt`` mounted at ``/etc/rancher/k3s/oidc-ca.crt``.
+    """
+    console_ca_host = state_dir / "console" / "oidc-ca.pem"
+
+    if lets_encrypt:
+        for path in (
+            console_ca_host,
+            state_dir / "k3s" / "oidc-ca.pem",
+            state_dir / "k3s" / "oidc-ca.crt",
+        ):
+            if path.exists():
+                path.unlink()
+        return None, ""
+
+    traefik_inst = _resolve_traefik_instance(node_id)
+    candidates: list[Path] = []
+    if traefik_inst:
+        t_state = Path("/home") / traefik_inst / ".config" / "state"
+        candidates.extend(
+            [
+                t_state / "default-cert.pem",
+                t_state / "certificates" / "default-cert.pem",
+                t_state / "selfsigned.crt",
+            ]
+        )
+
+    for src in candidates:
+        if src.is_file():
+            console_ca_host.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, console_ca_host)
+            os.chmod(console_ca_host, 0o644)
+            return "/etc/rancher/k3s/oidc-ca.crt", str(console_ca_host)
+
+    return None, ""
 
 
 def _load_ldap_domain(user_domain: str) -> dict[str, Any] | None:
@@ -54,33 +171,110 @@ def _load_ldap_domain(user_domain: str) -> dict[str, Any] | None:
     import agent.ldapproxy
 
     lp = agent.ldapproxy.Ldapproxy()
-    domain_cfg = lp.get_domain(user_domain)
+    try:
+        domain_cfg = lp.get_domain(user_domain)
+    except KeyError:
+        agent.set_status("validation-failed")
+        json.dump(
+            [
+                {
+                    "field": "user_domain",
+                    "parameter": "user_domain",
+                    "value": user_domain,
+                    "error": "invalid_user_domain",
+                }
+            ],
+            sys.stdout,
+        )
+        sys.exit(2)
+
     if not domain_cfg:
-        raise RuntimeError(f"NS8 user domain '{user_domain}' was not found via ldapproxy")
+        agent.set_status("validation-failed")
+        json.dump(
+            [
+                {
+                    "field": "user_domain",
+                    "parameter": "user_domain",
+                    "value": user_domain,
+                    "error": "invalid_user_domain",
+                }
+            ],
+            sys.stdout,
+        )
+        sys.exit(2)
+
     cfg = dict(domain_cfg)
     cfg.setdefault("domain", user_domain)
     return cfg
 
 
-def _configure_server(request: dict[str, Any], module_id: str, state_dir: Path, wg_ip: str) -> None:
-    host = str(request["host"]).strip().lower()
-    apps_domain = str(request.get("apps_domain") or "").strip().lower() or f"apps.{host}"
+def _bind_domains(user_domain: str) -> None:
+    binder = getattr(agent, "bind_user_domains", None)
+    if callable(binder):
+        binder([user_domain] if user_domain else [])
+
+
+def _configure_server(
+    request: dict[str, Any],
+    module_id: str,
+    node_id: str,
+    state_dir: Path,
+    wg_ip: str,
+) -> None:
+    host = str(request["host"]).strip().lower().rstrip(".")
+    apps_domain = str(request.get("apps_domain") or "").strip().lower().rstrip(".") or f"apps.{host}"
     lets_encrypt = bool(request.get("lets_encrypt", True))
     http2https = bool(request.get("http2https", True))
     user_domain = str(request.get("user_domain") or "").strip()
-    admin_group = str(request.get("admin_group") or "domain admins").strip()
+    admin_group = str(request.get("admin_group") or "").strip() or "Domain Admins"
     nfs_enabled = bool(request.get("nfs_enabled", False))
     external_api_enabled = bool(request.get("external_api_enabled", False))
 
-    k3s_token = os.environ.get("K3S_TOKEN") or generate_secret(32)
-    dex_client_secret = os.environ.get("DEX_CLIENT_SECRET") or generate_secret(32)
-    local_admin_user = os.environ.get("LOCAL_ADMIN_USER") or "admin"
-    local_admin_password = os.environ.get("LOCAL_ADMIN_PASSWORD") or generate_secret(20)
-    local_admin_hash = os.environ.get("LOCAL_ADMIN_HASH") or hash_password_bcrypt(
-        local_admin_password
+    # Validate user_domain and bind before committing environment changes
+    ldap_cfg = _load_ldap_domain(user_domain)
+    _bind_domains(user_domain)
+
+    # Read / ensure secrets strictly in state_dir/secrets.env (NEVER agent.set_env)
+    secrets = read_secrets(state_dir)
+    k3s_token = secrets.get("K3S_TOKEN") or os.environ.get("K3S_TOKEN") or generate_secret(32)
+    dex_client_secret = (
+        secrets.get("DEX_CLIENT_SECRET") or os.environ.get("DEX_CLIENT_SECRET") or generate_secret(32)
+    )
+    local_admin_password = (
+        secrets.get("LOCAL_ADMIN_PASSWORD")
+        or os.environ.get("LOCAL_ADMIN_PASSWORD")
+        or generate_secret(20)
+    )
+    local_admin_hash = (
+        secrets.get("LOCAL_ADMIN_HASH")
+        or os.environ.get("LOCAL_ADMIN_HASH")
+        or hash_password_bcrypt(local_admin_password)
+    )
+    write_secrets(
+        state_dir,
+        {
+            "K3S_TOKEN": k3s_token,
+            "DEX_CLIENT_SECRET": dex_client_secret,
+            "LOCAL_ADMIN_PASSWORD": local_admin_password,
+            "LOCAL_ADMIN_HASH": local_admin_hash,
+        },
     )
 
+    local_admin_user = os.environ.get("LOCAL_ADMIN_USER") or "admin"
     server_url = f"https://{wg_ip}:6443" if wg_ip else f"https://{host}:6443"
+    nfs_allowed_cidr = _detect_cluster_network()
+    k3s_oidc_ca_file, console_oidc_ca_file = _sync_traefik_self_signed_ca(
+        state_dir=state_dir,
+        node_id=node_id,
+        lets_encrypt=lets_encrypt,
+    )
+
+    ingress_http_port = int(os.environ["TCP_PORT_INGRESS_HTTP"])
+    ingress_https_port = int(
+        os.environ.get("TCP_PORT_INGRESS_HTTPS") or os.environ.get("TCP_PORT_RESERVED", "0")
+    )
+    dex_port = int(os.environ["TCP_PORT_DEX"])
+    nfs_port = int(os.environ.get("TCP_PORT_NFS", "2049"))
 
     agent.set_env("OKD_ROLE", "server")
     agent.set_env("OKD_CONFIGURED", "true")
@@ -94,16 +288,18 @@ def _configure_server(request: dict[str, Any], module_id: str, state_dir: Path, 
     agent.set_env("OKD_EXTERNAL_API_ENABLED", "true" if external_api_enabled else "false")
     agent.set_env("OKD_SERVER_MODULE_ID", module_id)
     agent.set_env("OKD_SERVER_URL", server_url)
+    agent.set_env("OKD_OIDC_CA_FILE", console_oidc_ca_file)
+    agent.set_env("NFS_ALLOWED_CIDR", nfs_allowed_cidr)
     agent.set_env("WG_IP", wg_ip)
-    agent.set_env("K3S_TOKEN", k3s_token)
-    agent.set_env("DEX_CLIENT_SECRET", dex_client_secret)
     agent.set_env("LOCAL_ADMIN_USER", local_admin_user)
-    agent.set_env("LOCAL_ADMIN_PASSWORD", local_admin_password)
-    agent.set_env("LOCAL_ADMIN_HASH", local_admin_hash)
+    if ingress_https_port:
+        agent.set_env("TCP_PORT_INGRESS_HTTPS", str(ingress_https_port))
+        agent.set_env("TCP_PORT_RESERVED", str(ingress_https_port))
     agent.dump_env()
 
     dex_issuer = f"https://{host}/dex"
     local_admin_email = f"{local_admin_user}@{host}"
+    flannel_iface = "wg0" if _has_wg0() else None
 
     k3s_cfg = build_k3s_server_config(
         wg_ip=wg_ip,
@@ -111,10 +307,11 @@ def _configure_server(request: dict[str, Any], module_id: str, state_dir: Path, 
         dex_issuer=dex_issuer,
         state_dir=str(state_dir),
         external_san=host if external_api_enabled else None,
+        oidc_ca_file=k3s_oidc_ca_file,
+        flannel_iface=flannel_iface,
     )
     write_yaml_atomic(state_dir / "k3s" / "config.yaml", k3s_cfg)
 
-    ldap_cfg = _load_ldap_domain(user_domain)
     dex_cfg = build_dex_config(
         issuer_url=dex_issuer,
         client_id="okd-console",
@@ -124,16 +321,20 @@ def _configure_server(request: dict[str, Any], module_id: str, state_dir: Path, 
         local_admin_email=local_admin_email,
         local_admin_hash=local_admin_hash,
         ldap_cfg=ldap_cfg,
+        dex_port=dex_port,
     )
     write_yaml_atomic(state_dir / "dex" / "config.yaml", dex_cfg)
 
-    nfs_port = int(os.environ.get("TCP_PORT_NFS", "2049"))
     if nfs_enabled:
         (state_dir / "nfs-data").mkdir(parents=True, exist_ok=True)
-        ganesha_conf = build_ganesha_config(export_path="/export", nfs_port=nfs_port)
+        ganesha_conf = build_ganesha_config(
+            export_path="/export",
+            nfs_port=nfs_port,
+            allowed_cidr=nfs_allowed_cidr,
+            bind_addr=wg_ip or "0.0.0.0",
+        )
         write_text_atomic(state_dir / "ganesha" / "ganesha.conf", ganesha_conf, mode=0o644)
 
-    ingress_http_port = int(os.environ["TCP_PORT_INGRESS_HTTP"])
     render_manifests(
         state_dir=state_dir,
         ingress_http_port=ingress_http_port,
@@ -142,6 +343,7 @@ def _configure_server(request: dict[str, Any], module_id: str, state_dir: Path, 
         nfs_enabled=nfs_enabled,
         wg_ip=wg_ip,
         nfs_port=nfs_port,
+        ingress_https_port=ingress_https_port or None,
     )
 
 
@@ -151,27 +353,35 @@ def _configure_agent(request: dict[str, Any], state_dir: Path, wg_ip: str) -> No
     join_token = str(request["join_token"]).strip()
     node_name = str(request.get("node_name") or "").strip() or socket.gethostname()
 
+    _bind_domains("")
+
+    secrets = read_secrets(state_dir)
+    secrets["K3S_TOKEN"] = join_token
+    write_secrets(state_dir, secrets)
+
     agent.set_env("OKD_ROLE", "agent")
     agent.set_env("OKD_CONFIGURED", "true")
     agent.set_env("OKD_SERVER_MODULE_ID", server_module_id)
     agent.set_env("OKD_SERVER_URL", server_url)
-    agent.set_env("K3S_TOKEN", join_token)
     agent.set_env("WG_IP", wg_ip)
     agent.set_env("OKD_NFS_ENABLED", "false")
     agent.set_env("OKD_EXTERNAL_API_ENABLED", "false")
     agent.dump_env()
 
+    flannel_iface = "wg0" if _has_wg0() else None
     agent_cfg = build_k3s_agent_config(
         wg_ip=wg_ip,
         server_url=server_url,
         join_token=join_token,
         node_name=node_name,
+        flannel_iface=flannel_iface,
     )
     write_yaml_atomic(state_dir / "k3s" / "agent-config.yaml", agent_cfg)
 
 
 def main() -> None:
-    request = json.load(sys.stdin)
+    raw = sys.stdin.read().strip()
+    request: dict[str, Any] = json.loads(raw) if raw else {}
     module_id = os.environ["MODULE_ID"]
     node_id = os.environ.get("NODE_ID", "1")
     state_dir = get_state_dir(module_id)
@@ -181,7 +391,7 @@ def main() -> None:
     if role == "agent":
         _configure_agent(request, state_dir, wg_ip)
     else:
-        _configure_server(request, module_id, state_dir, wg_ip)
+        _configure_server(request, module_id, node_id, state_dir, wg_ip)
 
 
 if __name__ == "__main__":

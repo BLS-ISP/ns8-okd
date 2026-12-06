@@ -407,7 +407,12 @@
 
 <script>
 import { mapState, mapMutations } from "vuex";
-import { TaskService, UtilService, PageTitleService } from "@nethserver/ns8-ui-lib";
+import {
+  QueryParamService,
+  TaskService,
+  UtilService,
+  PageTitleService,
+} from "@nethserver/ns8-ui-lib";
 import to from "@/utils/to";
 
 import Launch20 from "@carbon/icons-vue/es/launch/20";
@@ -438,12 +443,16 @@ export default {
     Security20,
     DataBase20,
   },
-  mixins: [TaskService, UtilService, PageTitleService],
+  mixins: [QueryParamService, TaskService, UtilService, PageTitleService],
   pageTitle() {
     return `${this.$t("status.title")} - ${this.appName}`;
   },
   data() {
     return {
+      q: {
+        page: "status",
+      },
+      urlCheckInterval: null,
       Launch20,
       Download20,
       Settings20,
@@ -466,7 +475,7 @@ export default {
         lets_encrypt: true,
         http2https: true,
         user_domain: "",
-        admin_group: "domain admins",
+        admin_group: "Domain Admins",
         nfs_enabled: false,
         external_api_enabled: false,
         server_module_id: "",
@@ -502,6 +511,20 @@ export default {
   },
   created() {
     this.refreshAll();
+  },
+  beforeRouteEnter(toRoute, fromRoute, next) {
+    next((vm) => {
+      vm.watchQueryData(vm);
+      if (vm.core) {
+        vm.urlCheckInterval = vm.initUrlBindingForApp(vm, vm.q.page);
+      }
+    });
+  },
+  beforeRouteLeave(toRoute, fromRoute, next) {
+    if (this.urlCheckInterval) {
+      clearInterval(this.urlCheckInterval);
+    }
+    next();
   },
   methods: {
     ...mapMutations(["setModuleConfigMetaInStore"]),
@@ -683,9 +706,10 @@ export default {
       }
     },
     goToSettings() {
-      this.$router.push("/settings");
       if (this.core && this.instanceName) {
         this.goToAppPage(this.instanceName, "settings");
+      } else {
+        this.$router.push("/settings");
       }
     },
     async copyText(value, successMsg) {

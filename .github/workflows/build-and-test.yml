@@ -141,11 +141,208 @@ jobs:
           path: ui/dist
           if-no-files-found: error
 
+  container-smoke-tests:
+    name: Real Container & Runtime Smoke Tests
+    needs:
+      - unit-and-static
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Python helpers
+        run: python3 -m pip install pyyaml bcrypt
+
+      - name: Verify all pinned OCI images are publicly pullable
+        run: |
+          for img in \
+            "docker.io/rancher/k3s:v1.31.4-k3s1" \
+            "quay.io/openshift/origin-console:4.17" \
+            "ghcr.io/dexidp/dex:v2.41.1" \
+            "docker.io/izdock/nfs-ganesha:15.12-23" \
+            "docker.io/alpine/k8s:1.31.4"; do
+            echo "Inspecting manifest: ${img}"
+            docker manifest inspect "${img}" >/dev/null
+          done
+          echo "All 5 pinned OCI images verified publicly reachable."
+
+      - name: Smoke-test real Dex v2.41.1 container (UID 1001 + OIDC discovery)
+        run: |
+          SMOKE_DIR="$(mktemp -d)"
+          cleanup() {
+            docker rm -f smoke-dex >/dev/null 2>&1 || true
+            rm -f /tmp/smoke-oidc.json || true
+            sudo rm -rf "${SMOKE_DIR}" || true
+          }
+          trap cleanup EXIT
+
+          mkdir -p "${SMOKE_DIR}/data"
+          chmod 700 "${SMOKE_DIR}/data"
+
+          PYTHONPATH=imageroot/pypkg python3 - "${SMOKE_DIR}/config.yaml" <<'EOF'
+          import inspect, sys
+          from okd.config import build_dex_config, hash_password_bcrypt, write_yaml_atomic
+
+          sig = inspect.signature(build_dex_config)
+          kwargs = dict(
+              issuer_url="http://127.0.0.1:15556/dex",
+              client_id="okd-console",
+              client_secret="smoke-test-secret-0123456789",
+              redirect_uri="http://127.0.0.1:19000/auth/callback",
+              local_admin_user="admin",
+              local_admin_email="admin@smoke.local",
+              local_admin_hash=hash_password_bcrypt("SmokePass123!"),
+              ldap_cfg=None,
+          )
+          if "dex_port" in sig.parameters:
+              kwargs["dex_port"] = 15556
+          elif "web_http_addr" in sig.parameters:
+              kwargs["web_http_addr"] = "127.0.0.1:15556"
+          cfg = build_dex_config(**kwargs)
+          cfg["web"] = {"http": "127.0.0.1:15556"}
+          write_yaml_atomic(sys.argv[1], cfg)
+          EOF
+
+          chmod 600 "${SMOKE_DIR}/config.yaml"
+          sudo chown -R 1001:1001 "${SMOKE_DIR}"
+
+          docker run -d \
+            --name smoke-dex \
+            --network=host \
+            -v "${SMOKE_DIR}/config.yaml:/etc/dex/config.yaml:ro" \
+            -v "${SMOKE_DIR}/data:/var/dex/data" \
+            ghcr.io/dexidp/dex:v2.41.1 \
+            dex serve /etc/dex/config.yaml
+
+          ready=0
+          for _ in $(seq 1 20); do
+            if curl -sf http://127.0.0.1:15556/dex/.well-known/openid-configuration > /tmp/smoke-oidc.json; then
+              ready=1
+              break
+            fi
+            sleep 1
+          done
+
+          if [[ "${ready}" != "1" ]]; then
+            echo "Dex failed to serve OIDC discovery:" >&2
+            docker logs smoke-dex >&2 || true
+            exit 1
+          fi
+
+          python3 - /tmp/smoke-oidc.json <<'EOF'
+          import json, sys
+          doc = json.load(open(sys.argv[1], encoding="utf-8"))
+          assert doc.get("issuer") == "http://127.0.0.1:15556/dex", doc
+          assert "authorization_endpoint" in doc and "token_endpoint" in doc, doc
+          print("Dex OIDC discovery verified:", doc["issuer"])
+          EOF
+
+      - name: Smoke-test real origin-console 4.17 static assets and CLI flags
+        run: |
+          docker run --rm --entrypoint /bin/sh quay.io/openshift/origin-console:4.17 \
+            -eu -c 'test -f /opt/bridge/static/index.html; /opt/bridge/bin/bridge --help 2>&1 || true' > /tmp/bridge-help.txt
+
+          python3 - <<'EOF'
+          import pathlib, re, sys
+
+          help_text = pathlib.Path("/tmp/bridge-help.txt").read_text(encoding="utf-8", errors="replace")
+          assert len(help_text) > 100, "bridge --help output unexpectedly short"
+          tmpl = pathlib.Path("imageroot/templates/systemd/console.service.tmpl").read_text(encoding="utf-8")
+
+          idx = tmpl.find("/opt/bridge/bin/bridge")
+          assert idx != -1, "console.service.tmpl missing /opt/bridge/bin/bridge"
+          stop_idx = tmpl.find("\nExecStop=", idx)
+          bridge_section = tmpl[idx:stop_idx] if stop_idx != -1 else tmpl[idx:]
+          flags = sorted(set(re.findall(r"--([a-z0-9][a-z0-9-]*)", bridge_section)))
+          assert flags, "No bridge CLI flags found in console.service.tmpl"
+          assert "public-dir" in flags, "Missing --public-dir in console.service.tmpl"
+          assert "user-auth-oidc-token-scopes" in flags, "Missing --user-auth-oidc-token-scopes"
+          assert "k8s-auth" not in flags, "Deprecated --k8s-auth must not be present"
+
+          missing = [f"--{f}" for f in flags if not re.search(rf"(?m)^\s*-{{1,2}}{re.escape(f)}\b", help_text)]
+          if missing:
+              print(f"Unsupported origin-console flags: {missing}", file=sys.stderr)
+              sys.exit(1)
+          print(f"All {len(flags)} origin-console CLI flags verified against real bridge 4.17:", flags)
+          EOF
+
+      - name: Smoke-test real NFS-Ganesha container and rendered ganesha.conf
+        run: |
+          NFS_DIR="$(mktemp -d)"
+          cleanup_nfs() {
+            docker rm -f smoke-nfs >/dev/null 2>&1 || true
+            rm -rf "${NFS_DIR}" || true
+          }
+          trap cleanup_nfs EXIT
+
+          mkdir -p "${NFS_DIR}/export"
+          chmod 755 "${NFS_DIR}/export"
+
+          PYTHONPATH=imageroot/pypkg python3 - "${NFS_DIR}/ganesha.conf" <<'EOF'
+          import inspect, pathlib, sys
+          from okd.config import build_ganesha_config
+
+          sig = inspect.signature(build_ganesha_config)
+          kwargs = dict(export_path="/export", nfs_port=20499, allowed_cidr="127.0.0.1/32")
+          if "bind_addr" in sig.parameters:
+              kwargs["bind_addr"] = "127.0.0.1"
+          conf = build_ganesha_config(**kwargs)
+          assert "Plugins_Dir" not in conf, "Hardcoded Plugins_Dir must not be present in ganesha.conf"
+          pathlib.Path(sys.argv[1]).write_text(conf, encoding="utf-8")
+          EOF
+
+          docker run --rm --entrypoint /usr/bin/ganesha.nfsd \
+            docker.io/izdock/nfs-ganesha:15.12-23 -v
+
+          docker run -d \
+            --name smoke-nfs \
+            --network=host \
+            --cap-add=SYS_RESOURCE \
+            --cap-add=DAC_READ_SEARCH \
+            --entrypoint /usr/bin/ganesha.nfsd \
+            -v "${NFS_DIR}/ganesha.conf:/etc/ganesha/ganesha.conf:ro" \
+            -v "${NFS_DIR}/export:/export" \
+            docker.io/izdock/nfs-ganesha:15.12-23 \
+            -F -L /dev/stdout -f /etc/ganesha/ganesha.conf
+
+          python3 - <<'EOF'
+          import socket, subprocess, sys, time
+
+          for _ in range(20):
+              try:
+                  with socket.create_connection(("127.0.0.1", 20499), timeout=1):
+                      print("NFS-Ganesha bound and listening cleanly on 127.0.0.1:20499!")
+                      sys.exit(0)
+              except OSError:
+                  time.sleep(1)
+
+          logs = subprocess.run(["docker", "logs", "smoke-nfs"], capture_output=True, text=True)
+          print("NFS-Ganesha failed to listen on 127.0.0.1:20499:\n" + logs.stdout + logs.stderr, file=sys.stderr)
+          sys.exit(1)
+          EOF
+
+      - name: Smoke-test OLM v0.46.0 release URLs and alpine/k8s installer image
+        run: |
+          for asset in crds.yaml olm.yaml; do
+            url="https://github.com/operator-framework/operator-lifecycle-manager/releases/download/v0.46.0/${asset}"
+            echo "Checking HTTP 200: ${url}"
+            curl -fsSIL -o /dev/null "${url}"
+          done
+          docker run --rm --entrypoint /bin/sh docker.io/alpine/k8s:1.31.4 \
+            -eu -c 'kubectl version --client && test -f /etc/ssl/certs/ca-certificates.crt'
+          echo "OLM v0.46.0 assets and alpine/k8s:1.31.4 verified."
+
   build-image:
     name: Build NS8 Module Image
     needs:
       - unit-and-static
       - ui-lint-and-build
+      - container-smoke-tests
     runs-on: ubuntu-latest
     env:
       CONTAINER_ENGINE: docker
@@ -195,7 +392,7 @@ jobs:
                   "docker.io/rancher/k3s:v1.31.4-k3s1 "
                   "quay.io/openshift/origin-console:4.17 "
                   "ghcr.io/dexidp/dex:v2.41.1 "
-                  "quay.io/nfs-ganesha/nfs-ganesha:v5.9"
+                  "docker.io/izdock/nfs-ganesha:15.12-23"
               ),
           }
           for key, value in expected.items():

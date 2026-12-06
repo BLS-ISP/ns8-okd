@@ -1,4 +1,4 @@
-"""Configuration generators, atomic file writers, and manifest rendering for ns8-okd."""
+"""Configuration generators, atomic file writers, secrets storage, and manifest rendering."""
 
 from __future__ import annotations
 
@@ -25,6 +25,13 @@ _TEMPLATES_DIR = Path(__file__).resolve().parents[2] / "templates"
 _SECRET_ALPHABET = string.ascii_letters + string.digits
 _BCRYPT_ALPHABET = "./ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
 _MASK32 = 0xFFFFFFFF
+
+SECRETS_KEYS: tuple[str, ...] = (
+    "K3S_TOKEN",
+    "DEX_CLIENT_SECRET",
+    "LOCAL_ADMIN_PASSWORD",
+    "LOCAL_ADMIN_HASH",
+)
 
 # Cached Blowfish initial P-array (18 uint32) and S-boxes (4x256 uint32) from pi - 3
 _PI_P_S_CACHE: tuple[list[int], list[list[int]]] | None = None
@@ -78,7 +85,6 @@ def _init_blowfish_pi_tables() -> tuple[list[int], list[list[int]]]:
     extra_bits = 64
     shift = total_words * 32 + extra_bits
     scale = 1 << shift
-    # Machin's formula: pi = 16 * arctan(1/5) - 4 * arctan(1/239)
     pi_scaled = 16 * _arctan_scaled(5, scale) - 4 * _arctan_scaled(239, scale)
     frac = (pi_scaled - (3 << shift)) >> extra_bits
 
@@ -94,14 +100,26 @@ def _init_blowfish_pi_tables() -> tuple[list[int], list[list[int]]]:
     return _PI_P_S_CACHE
 
 
-def _bf_encipher(xl: int, xr: int, p: list[int], s0: list[int], s1: list[int], s2: list[int], s3: list[int]) -> tuple[int, int]:
+def _bf_encipher(
+    xl: int,
+    xr: int,
+    p: list[int],
+    s0: list[int],
+    s1: list[int],
+    s2: list[int],
+    s3: list[int],
+) -> tuple[int, int]:
     xl ^= p[0]
     for i in range(0, 16, 2):
-        # Round i+1
-        f = (((s0[(xl >> 24) & 0xFF] + s1[(xl >> 16) & 0xFF]) & _MASK32) ^ s2[(xl >> 8) & 0xFF]) + s3[xl & 0xFF]
+        f = (
+            ((s0[(xl >> 24) & 0xFF] + s1[(xl >> 16) & 0xFF]) & _MASK32)
+            ^ s2[(xl >> 8) & 0xFF]
+        ) + s3[xl & 0xFF]
         xr ^= (f & _MASK32) ^ p[i + 1]
-        # Round i+2
-        f = (((s0[(xr >> 24) & 0xFF] + s1[(xr >> 16) & 0xFF]) & _MASK32) ^ s2[(xr >> 8) & 0xFF]) + s3[xr & 0xFF]
+        f = (
+            ((s0[(xr >> 24) & 0xFF] + s1[(xr >> 16) & 0xFF]) & _MASK32)
+            ^ s2[(xr >> 8) & 0xFF]
+        ) + s3[xr & 0xFF]
         xl ^= (f & _MASK32) ^ p[i + 2]
     xr ^= p[17]
     return xr, xl
@@ -218,7 +236,6 @@ def _bcrypt_hash_pure_python(password_bytes: bytes, salt_bytes: bytes, rounds: i
     if len(salt_bytes) != 16:
         raise ValueError("bcrypt salt must be 16 bytes")
 
-    # OpenBSD $2b$ truncates password to 72 bytes and appends a NUL byte
     key = password_bytes[:72] + b"\x00"
     p_init, s_init = _init_blowfish_pi_tables()
     p = p_init.copy()
@@ -230,7 +247,6 @@ def _bcrypt_hash_pure_python(password_bytes: bytes, salt_bytes: bytes, rounds: i
         _bf_expand_0state(p, s, key)
         _bf_expand_0state(p, s, salt_bytes)
 
-    # Encrypt "OrpheanBeholderScryDoubt" (6x32-bit big-endian words) 64 times
     magic = b"OrpheanBeholderScryDoubt"
     cdata = [int.from_bytes(magic[i : i + 4], "big") for i in range(0, 24, 4)]
     s0, s1, s2, s3 = s
@@ -279,12 +295,33 @@ def _format_yaml_scalar(value: Any) -> str:
     if isinstance(value, (int, float)):
         return str(value)
     text = str(value)
-    # Quote strings that could be misinterpreted as YAML types or contain special chars
     needs_quote = (
         text == ""
         or text.strip() != text
         or text.lower() in {"true", "false", "null", "~", "yes", "no", "on", "off"}
-        or any(ch in text for ch in (":", "#", "{", "}", "[", "]", ",", "&", "*", "!", "|", ">", "'", '"', "%", "@", "`", "\n"))
+        or any(
+            ch in text
+            for ch in (
+                ":",
+                "#",
+                "{",
+                "}",
+                "[",
+                "]",
+                ",",
+                "&",
+                "*",
+                "!",
+                "|",
+                ">",
+                "'",
+                '"',
+                "%",
+                "@",
+                "`",
+                "\n",
+            )
+        )
         or text[0] in "-?0123456789."
     )
     if needs_quote:
@@ -429,11 +466,12 @@ def _load_yaml_fallback(text: str) -> Any:
                     v_str = v.strip()
                     if v_str:
                         obj[k.strip()] = _parse_yaml_scalar(v_str)
-                    elif idx < len(raw_lines) and (len(raw_lines[idx]) - len(raw_lines[idx].lstrip(" "))) > cur_indent + 2:
+                    elif idx < len(raw_lines) and (
+                        len(raw_lines[idx]) - len(raw_lines[idx].lstrip(" "))
+                    ) > cur_indent + 2:
                         obj[k.strip()], idx = parse_block(idx, cur_indent + 3)
                     else:
                         obj[k.strip()] = None
-                    # Consume sibling keys indented under this list item
                     while idx < len(raw_lines):
                         nxt = raw_lines[idx]
                         nxt_indent = len(nxt) - len(nxt.lstrip(" "))
@@ -447,7 +485,9 @@ def _load_yaml_fallback(text: str) -> Any:
                         idx += 1
                         if nv_str:
                             obj[nk.strip()] = _parse_yaml_scalar(nv_str)
-                        elif idx < len(raw_lines) and (len(raw_lines[idx]) - len(raw_lines[idx].lstrip(" "))) > nxt_indent:
+                        elif idx < len(raw_lines) and (
+                            len(raw_lines[idx]) - len(raw_lines[idx].lstrip(" "))
+                        ) > nxt_indent:
                             obj[nk.strip()], idx = parse_block(idx, nxt_indent + 1)
                         else:
                             obj[nk.strip()] = None
@@ -497,7 +537,7 @@ def load_yaml(text: str) -> Any:
 
 
 # ---------------------------------------------------------------------------
-# Atomic file writers
+# Atomic file writers & local secrets.env helpers (never stored in Redis!)
 # ---------------------------------------------------------------------------
 
 
@@ -507,7 +547,9 @@ def write_text_atomic(path: Path | str, content: str, mode: int = 0o600) -> None
     target.parent.mkdir(parents=True, exist_ok=True)
     normalized = content.replace("\r\n", "\n").replace("\r", "\n")
 
-    fd, tmp_name = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=str(target.parent))
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{target.name}.", suffix=".tmp", dir=str(target.parent)
+    )
     tmp_path = Path(tmp_name)
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
@@ -532,6 +574,54 @@ def write_yaml_atomic(path: Path | str, data: dict[str, Any]) -> None:
     write_text_atomic(path, dump_yaml(data), mode=0o600)
 
 
+def write_secrets(state_dir: Path | str, secrets_data: dict[str, str]) -> Path:
+    """Atomically write module secrets to ``state_dir/secrets.env`` (mode 0600).
+
+    Secrets are persisted strictly on disk (mode 0600) and loaded by systemd
+    via ``EnvironmentFile=-${STATE_DIR}/secrets.env`` — never pushed to NS8 Redis.
+    """
+    target = Path(state_dir) / "secrets.env"
+    ordered_keys = [k for k in SECRETS_KEYS if k in secrets_data] + sorted(
+        k for k in secrets_data if k not in SECRETS_KEYS
+    )
+    lines: list[str] = []
+    for key in ordered_keys:
+        clean_key = key.strip()
+        if not clean_key or "=" in clean_key or "\n" in clean_key or "\r" in clean_key:
+            raise ValueError(f"Invalid secret key: {key!r}")
+        raw_val = secrets_data[key]
+        if raw_val is None:
+            continue
+        val_str = str(raw_val)
+        if "\n" in val_str or "\r" in val_str:
+            raise ValueError(f"Secret value for {clean_key!r} must not contain newlines")
+        lines.append(f"{clean_key}={val_str}")
+
+    content = ("\n".join(lines) + "\n") if lines else ""
+    write_text_atomic(target, content, mode=0o600)
+    return target
+
+
+def read_secrets(state_dir: Path | str) -> dict[str, str]:
+    """Read key=value entries from ``state_dir/secrets.env`` (returns ``{}`` if absent)."""
+    target = Path(state_dir) / "secrets.env"
+    if not target.is_file():
+        return {}
+    result: dict[str, str] = {}
+    for raw_line in target.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, val = line.partition("=")
+        k = key.strip()
+        v = val.strip()
+        if len(v) >= 2 and ((v[0] == '"' and v[-1] == '"') or (v[0] == "'" and v[-1] == "'")):
+            v = v[1:-1]
+        if k:
+            result[k] = v
+    return result
+
+
 # ---------------------------------------------------------------------------
 # Config & manifest builders
 # ---------------------------------------------------------------------------
@@ -543,6 +633,8 @@ def build_k3s_server_config(
     dex_issuer: str,
     state_dir: str | Path = "/var/lib/rancher/k3s",
     external_san: str | None = None,
+    oidc_ca_file: str | None = None,
+    flannel_iface: str | None = "wg0",
 ) -> dict[str, Any]:
     """Build the ``config.yaml`` dictionary for a k3s control-plane server."""
     wg_ip_clean = wg_ip.strip()
@@ -564,24 +656,31 @@ def build_k3s_server_config(
             if val and val not in tls_sans:
                 tls_sans.append(val)
 
-    return {
+    apiserver_args = [
+        f"oidc-issuer-url={issuer_clean}",
+        "oidc-client-id=okd-console",
+        "oidc-username-claim=email",
+        "oidc-username-prefix=-",
+        "oidc-groups-claim=groups",
+    ]
+    if oidc_ca_file and oidc_ca_file.strip():
+        apiserver_args.append(f"oidc-ca-file={oidc_ca_file.strip()}")
+
+    cfg: dict[str, Any] = {
         "node-ip": wg_ip_clean,
         "advertise-address": wg_ip_clean,
-        "flannel-iface": "wg0",
         "disable": ["traefik", "servicelb"],
         "tls-san": tls_sans,
         "data-dir": "/var/lib/rancher/k3s",
         "default-local-storage-path": "/var/lib/rancher/k3s/storage",
         "write-kubeconfig": "/var/lib/rancher/k3s/k3s.yaml",
         "write-kubeconfig-mode": "0600",
-        "kube-apiserver-arg": [
-            f"oidc-issuer-url={issuer_clean}",
-            "oidc-client-id=okd-console",
-            "oidc-username-claim=email",
-            "oidc-username-prefix=-",
-            "oidc-groups-claim=groups",
-        ],
+        "kube-apiserver-arg": apiserver_args,
     }
+    if flannel_iface and flannel_iface.strip():
+        cfg["flannel-iface"] = flannel_iface.strip()
+        cfg["flannel-backend"] = "host-gw"
+    return cfg
 
 
 def build_k3s_agent_config(
@@ -589,6 +688,7 @@ def build_k3s_agent_config(
     server_url: str,
     join_token: str,
     node_name: str | None = None,
+    flannel_iface: str | None = "wg0",
 ) -> dict[str, Any]:
     """Build the ``agent-config.yaml`` dictionary for a k3s worker agent."""
     wg_ip_clean = wg_ip.strip()
@@ -605,8 +705,9 @@ def build_k3s_agent_config(
         "server": server_clean,
         "token": token_clean,
         "node-ip": wg_ip_clean,
-        "flannel-iface": "wg0",
     }
+    if flannel_iface and flannel_iface.strip():
+        cfg["flannel-iface"] = flannel_iface.strip()
     if node_name and node_name.strip():
         cfg["node-name"] = node_name.strip()
     return cfg
@@ -621,11 +722,13 @@ def build_dex_config(
     local_admin_email: str,
     local_admin_hash: str,
     ldap_cfg: dict[str, Any] | None = None,
+    dex_port: int | None = None,
+    web_http_addr: str | None = None,
 ) -> dict[str, Any]:
     """Build the Dex OIDC ``config.yaml`` dictionary.
 
-    Always enables the local static admin account via ``enablePasswordDB: true``
-    and optionally attaches an NS8 ``ldapproxy`` LDAP/AD connector.
+    Binds strictly to ``127.0.0.1:<dex_port>`` (for ``--network=host`` so Dex
+    reaches NS8 ``ldapproxy`` on host loopback without fixed telemetry ports).
     """
     issuer_clean = issuer_url.strip().rstrip("/")
     if not issuer_clean:
@@ -637,21 +740,30 @@ def build_dex_config(
     if not local_admin_hash.startswith(("$2a$", "$2b$", "$2y$")):
         raise ValueError("local_admin_hash must be a valid bcrypt hash")
 
-    admin_user_id = str(uuid.uuid5(uuid.NAMESPACE_DNS, f"ns8-okd:{local_admin_email.strip().lower()}"))
+    if web_http_addr and web_http_addr.strip():
+        http_listen = web_http_addr.strip()
+    elif dex_port is not None:
+        port_int = int(dex_port)
+        if not (1 <= port_int <= 65535):
+            raise ValueError(f"dex_port out of range: {dex_port}")
+        http_listen = f"127.0.0.1:{port_int}"
+    else:
+        http_listen = "127.0.0.1:5556"
+
+    admin_user_id = str(
+        uuid.uuid5(uuid.NAMESPACE_DNS, f"ns8-okd:{local_admin_email.strip().lower()}")
+    )
 
     cfg: dict[str, Any] = {
         "issuer": issuer_clean,
         "storage": {
             "type": "sqlite3",
             "config": {
-                "file": "/var/dex/dex.db",
+                "file": "/var/dex/data/dex.db",
             },
         },
         "web": {
-            "http": "0.0.0.0:5556",
-        },
-        "telemetry": {
-            "http": "127.0.0.1:5558",
+            "http": http_listen,
         },
         "oauth2": {
             "skipApprovalScreen": True,
@@ -691,7 +803,7 @@ def build_dex_config(
         domain_label = str(ldap_cfg.get("domain") or "NS8 Directory").strip()
 
         if schema == "ad":
-            user_search = {
+            user_search: dict[str, Any] = {
                 "baseDN": user_dn,
                 "filter": "(objectClass=person)",
                 "username": "sAMAccountName",
@@ -706,12 +818,20 @@ def build_dex_config(
                 "nameAttr": "cn",
             }
         else:
+            # Dex v2.41.1 connector/ldap/ldap.go: emailSuffix must NOT start with '@'
+            raw_suffix = (
+                str(ldap_cfg.get("email_suffix") or ldap_cfg.get("domain") or "local")
+                .strip()
+                .lstrip("@")
+            )
+            email_suffix = raw_suffix if "." in raw_suffix else "local"
             user_search = {
                 "baseDN": user_dn,
                 "filter": "(objectClass=inetOrgPerson)",
                 "username": "uid",
                 "idAttr": "uid",
                 "emailAttr": "mail",
+                "emailSuffix": email_suffix,
                 "nameAttr": "cn",
             }
             group_search = {
@@ -750,6 +870,7 @@ def build_ganesha_config(
     export_path: str,
     nfs_port: int,
     allowed_cidr: str = "10.5.4.0/24",
+    bind_addr: str = "0.0.0.0",
 ) -> str:
     """Render the NFS-Ganesha userspace NFSv4 configuration from template."""
     port = int(nfs_port)
@@ -761,10 +882,14 @@ def build_ganesha_config(
     cidr = allowed_cidr.strip()
     if not cidr:
         raise ValueError("allowed_cidr must not be empty")
+    bind = bind_addr.strip()
+    if not bind:
+        raise ValueError("bind_addr must not be empty")
 
     tmpl_path = _TEMPLATES_DIR / "ganesha" / "ganesha.conf"
     tmpl_text = tmpl_path.read_text(encoding="utf-8")
     rendered = Template(tmpl_text).safe_substitute(
+        BIND_ADDR=bind,
         EXPORT_PATH=exp,
         NFS_PORT=str(port),
         ALLOWED_CIDR=cidr,
@@ -803,14 +928,27 @@ def render_manifests(
     nfs_enabled: bool,
     wg_ip: str,
     nfs_port: int,
+    ingress_https_port: int | None = None,
 ) -> list[Path]:
     """Render k3s auto-deploy manifests into ``state_dir/k3s/server/manifests``.
 
     Removes ``40-csi-nfs.yaml`` if ``nfs_enabled`` is ``False``.
     """
     ingress_port = int(ingress_http_port)
-    if not (1 <= ingress_port <= 65535):
-        raise ValueError(f"ingress_http_port out of range: {ingress_http_port}")
+    if not (1 <= ingress_port <= 65535) or ingress_port in (80, 443):
+        raise ValueError(f"ingress_http_port invalid or reserved: {ingress_http_port}")
+
+    if ingress_https_port is None:
+        candidate = ingress_port + 2
+        if candidate > 65535 or candidate in (80, 443):
+            candidate = ingress_port - 1
+        https_port = candidate
+    else:
+        https_port = int(ingress_https_port)
+
+    if not (1 <= https_port <= 65535) or https_port in (80, 443) or https_port == ingress_port:
+        raise ValueError(f"ingress_https_port invalid or collides: {https_port}")
+
     if not admin_email or not admin_email.strip():
         raise ValueError("admin_email must not be empty")
 
@@ -820,16 +958,17 @@ def render_manifests(
 
     written: list[Path] = []
 
-    # 1. ingress-nginx (bound strictly to 127.0.0.1:${INGRESS_HTTP_PORT})
+    # 1. ingress-nginx (bound strictly to 127.0.0.1 on allocated HTTP & HTTPS ports)
     ingress_tmpl = (tmpl_dir / "10-ingress-nginx.yaml.tmpl").read_text(encoding="utf-8")
     ingress_content = Template(ingress_tmpl).safe_substitute(
         INGRESS_HTTP_PORT=str(ingress_port),
+        INGRESS_HTTPS_PORT=str(https_port),
     )
     ingress_path = manifests_dir / "10-ingress-nginx.yaml"
     write_text_atomic(ingress_path, ingress_content, mode=0o644)
     written.append(ingress_path)
 
-    # 2. OLM v0.29.0
+    # 2. OLM v0.46.0
     olm_tmpl = (tmpl_dir / "20-olm.yaml.tmpl").read_text(encoding="utf-8")
     olm_content = Template(olm_tmpl).safe_substitute()
     olm_path = manifests_dir / "20-olm.yaml"
@@ -847,7 +986,7 @@ def render_manifests(
     write_text_atomic(rbac_path, rbac_content, mode=0o644)
     written.append(rbac_path)
 
-    # 4. CSI Driver NFS v4.9.0 + okd-nfs-rwx StorageClass (conditional)
+    # 4. CSI Driver NFS v4.9.0 + provisioner secret + okd-nfs-rwx StorageClass (conditional)
     nfs_path = manifests_dir / "40-csi-nfs.yaml"
     if nfs_enabled:
         nfs_port_int = int(nfs_port)

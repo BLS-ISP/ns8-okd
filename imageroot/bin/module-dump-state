@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import sqlite3
 import sys
 from pathlib import Path
@@ -28,22 +29,16 @@ def _resolve_state_dir() -> Path:
                 return candidate
 
     cwd = Path.cwd()
-    if (cwd / "state" / "k3s").is_dir():
+    if (cwd / "state" / "k3s").is_dir() or (cwd / "state" / "environment").is_file():
         return cwd / "state"
     return cwd
 
 
-def main() -> None:
-    state_dir = _resolve_state_dir()
-    src_db = state_dir / "k3s" / "server" / "db" / "state.db"
+def _sqlite_online_backup(src_db: Path, dst_db: Path) -> None:
     if not src_db.is_file():
         return
-
-    backup_dir = state_dir / "backup"
-    backup_dir.mkdir(parents=True, exist_ok=True)
-    tmp_db = backup_dir / "k3s-state.db.tmp"
-    final_db = backup_dir / "k3s-state.db"
-
+    dst_db.parent.mkdir(parents=True, exist_ok=True)
+    tmp_db = Path(f"{dst_db}.tmp")
     if tmp_db.exists():
         tmp_db.unlink()
 
@@ -56,7 +51,36 @@ def main() -> None:
         src_conn.close()
 
     os.chmod(tmp_db, 0o600)
-    os.replace(tmp_db, final_db)
+    os.replace(tmp_db, dst_db)
+
+
+def main() -> None:
+    state_dir = _resolve_state_dir()
+
+    # Always ensure backup directory exists so Restic state-include.conf never
+    # fails on agent or unconfigured nodes.
+    backup_dir = state_dir / "backup"
+    backup_dir.mkdir(parents=True, exist_ok=True)
+
+    # 1. Online SQLite backup of k3s embedded datastore
+    _sqlite_online_backup(
+        state_dir / "k3s" / "server" / "db" / "state.db",
+        backup_dir / "k3s-state.db",
+    )
+
+    # 2. Online SQLite backup of Dex datastore
+    _sqlite_online_backup(
+        state_dir / "dex" / "data" / "dex.db",
+        backup_dir / "dex.db",
+    )
+
+    # 3. Copy k3s server join/bootstrap token if present
+    src_token = state_dir / "k3s" / "server" / "token"
+    if src_token.is_file():
+        tmp_token = backup_dir / "token.tmp"
+        shutil.copy2(src_token, tmp_token)
+        os.chmod(tmp_token, 0o600)
+        os.replace(tmp_token, backup_dir / "token")
 
 
 if __name__ == "__main__":

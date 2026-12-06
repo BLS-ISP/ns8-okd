@@ -1,5 +1,5 @@
 <template>
-  <aside class="side-menu" :aria-label="$t('common.navigation')">
+  <aside class="side-menu app-desktop-side-menu" :aria-label="$t('common.navigation')">
     <AppSideMenuContent />
   </aside>
 </template>
@@ -14,3 +14,11 @@ export default {
   },
 };
 </script>
+
+<style scoped lang="scss">
+@media (max-width: 900px) {
+  .app-desktop-side-menu {
+    display: none;
+  }
+}
+</style>

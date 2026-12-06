@@ -22,6 +22,5 @@
     "terms_url": "https://github.com/BLS-ISP/ns8-okd/blob/main/LICENSE",
     "relnotes_url": "https://github.com/BLS-ISP/ns8-okd/releases"
   },
-  "source": "ghcr.io/bls-isp/okd",
-  "license": "GPL-3.0-or-later"
+  "source": "ghcr.io/bls-isp/okd"
 }

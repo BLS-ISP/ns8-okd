@@ -46,7 +46,7 @@ Install OKD Control Plane Module
 
 Configure OKD Control Plane
     [Documentation]    Configure the control plane with server role, console host, wildcard apps domain, and NFS enabled.
-    ${payload} =    Set Variable    {"role":"server","host":"${OKD_HOST}","apps_domain":"${APPS_DOMAIN}","lets_encrypt":false,"http2https":true,"user_domain":"","admin_group":"domain admins","nfs_enabled":true,"external_api_enabled":false}
+    ${payload} =    Set Variable    {"role":"server","host":"${OKD_HOST}","apps_domain":"${APPS_DOMAIN}","lets_encrypt":false,"http2https":true,"user_domain":"","admin_group":"Domain Admins","nfs_enabled":true,"external_api_enabled":false}
     Run Remote Command    api-cli run module/${MID}/configure-module --data '${payload}'
 
 Verify Configuration And Secret Redaction
@@ -60,6 +60,8 @@ Verify Configuration And Secret Redaction
     Dictionary Should Not Contain Key    ${cfg}    local_admin_password
     Dictionary Should Not Contain Key    ${cfg}    join_token
     Dictionary Should Not Contain Key    ${cfg}    k3s_token
+    ${secrets_mode} =    Run Remote Command    stat -c '%a' /var/lib/nethserver/${MID}/state/secrets.env
+    Should Be Equal As Strings    ${secrets_mode.strip()}    600
 
 Verify OKD Console And Dex OIDC Discovery
     [Documentation]    Verify OKD Web Console returns HTTP 200 and Dex serves OIDC discovery at /dex.
@@ -207,3 +209,5 @@ Remove OKD Control Plane Cleanly
     Should Be Empty    ${units.strip()}
     ${containers} =    Run Remote Command    bash -c "podman ps -a --format '{{.Names}}' | grep '^${MID}-' || true"
     Should Be Empty    ${containers.strip()}
+    ${apps_yml} =    Run Remote Command    bash -c "ls /home/traefik*/.config/state/configs/${MID}-apps.yml 2>/dev/null || true"
+    Should Be Empty    ${apps_yml.strip()}

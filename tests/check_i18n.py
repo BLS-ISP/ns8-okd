@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import struct
 import sys
 from pathlib import Path
 
@@ -12,6 +13,7 @@ UI_DIR = ROOT / "ui"
 I18N_DIR = UI_DIR / "public" / "i18n"
 SRC_DIR = UI_DIR / "src"
 METADATA_FILE = UI_DIR / "public" / "metadata.json"
+LOGO_FILE = SRC_DIR / "assets" / "module_default_logo.png"
 
 REQUIRED_NS8_KEYS = [
     "action.list-installed-modules",
@@ -159,8 +161,8 @@ def check_metadata() -> list[str]:
         errors.append("metadata.json: missing non-empty 'upstream_name'")
     if meta.get("source") != "ghcr.io/bls-isp/okd":
         errors.append(f"metadata.json: expected source 'ghcr.io/bls-isp/okd', got {meta.get('source')!r}")
-    if meta.get("license") != "GPL-3.0-or-later":
-        errors.append(f"metadata.json: expected license 'GPL-3.0-or-later', got {meta.get('license')!r}")
+    if "license" in meta:
+        errors.append("metadata.json: top-level 'license' is non-standard in NS8 schema (use docs.terms_url)")
 
     categories = meta.get("categories")
     if not isinstance(categories, list) or not {"development", "system_administration"}.issubset(set(categories)):
@@ -181,12 +183,32 @@ def check_metadata() -> list[str]:
     return errors
 
 
+def check_logo() -> list[str]:
+    errors: list[str] = []
+    if not LOGO_FILE.is_file():
+        return [f"Missing 256x256 PNG logo: {LOGO_FILE}"]
+
+    raw = LOGO_FILE.read_bytes()
+    if len(raw) < 24 or raw[:8] != b"\x89PNG\r\n\x1a\n" or raw[12:16] != b"IHDR":
+        errors.append(f"{LOGO_FILE.relative_to(ROOT)}: not a valid PNG file")
+        return errors
+
+    width, height = struct.unpack("!II", raw[16:24])
+    if (width, height) != (256, 256):
+        errors.append(
+            f"{LOGO_FILE.relative_to(ROOT)}: expected 256x256 PNG, got {width}x{height}"
+        )
+
+    return errors
+
+
 def main() -> int:
     all_errors: list[str] = []
     i18n_errors, valid_keys = check_translations()
     all_errors.extend(i18n_errors)
     all_errors.extend(check_source_files(valid_keys))
     all_errors.extend(check_metadata())
+    all_errors.extend(check_logo())
 
     if all_errors:
         print("UI / i18n verification FAILED:", file=sys.stderr)
@@ -196,7 +218,7 @@ def main() -> int:
 
     print(
         f"UI / i18n verification PASSED: {len(valid_keys)} keys verified in en & de, "
-        f"all {len(REQUIRED_NS8_KEYS)} NS8 core keys present, metadata valid, "
+        f"all {len(REQUIRED_NS8_KEYS)} NS8 core keys present, metadata & 256x256 PNG logo valid, "
         f"zero forbidden API calls, all Carbon icons registered."
     )
     return 0

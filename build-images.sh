@@ -36,7 +36,7 @@ fi
 k3s_image="docker.io/rancher/k3s:v1.31.4-k3s1"
 origin_console_image="quay.io/openshift/origin-console:4.17"
 dex_image="ghcr.io/dexidp/dex:v2.41.1"
-nfs_ganesha_image="quay.io/nfs-ganesha/nfs-ganesha:v5.9"
+nfs_ganesha_image="docker.io/izdock/nfs-ganesha:15.12-23"
 
 oci_source="https://github.com/BLS-ISP/ns8-okd"
 oci_title="NethServer 8 OKD Module"

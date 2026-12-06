@@ -13,7 +13,7 @@ elif os.environ.get("AGENT_INSTALL_DIR"):
     sys.path.insert(0, str(Path(os.environ["AGENT_INSTALL_DIR"]) / "pypkg"))
 
 import agent  # noqa: E402
-from okd.config import get_state_dir  # noqa: E402
+from okd.config import get_state_dir, read_secrets  # noqa: E402
 from okd.k8s import build_external_kubeconfig  # noqa: E402
 
 
@@ -47,6 +47,7 @@ def main() -> None:
 
     module_id = os.environ["MODULE_ID"]
     state_dir = get_state_dir(module_id)
+    secrets = read_secrets(state_dir)
 
     host = os.environ.get("OKD_HOST", "").strip().lower()
     wg_ip = os.environ.get("WG_IP", "").strip()
@@ -76,10 +77,10 @@ def main() -> None:
 
     payload = {
         "local_admin_user": os.environ.get("LOCAL_ADMIN_USER", "admin").strip(),
-        "local_admin_password": os.environ.get("LOCAL_ADMIN_PASSWORD", ""),
+        "local_admin_password": secrets.get("LOCAL_ADMIN_PASSWORD", ""),
         "kubeconfig": kubeconfig,
         "server_url": server_url,
-        "join_token": os.environ.get("K3S_TOKEN", ""),
+        "join_token": secrets.get("K3S_TOKEN", ""),
     }
 
     json.dump(payload, sys.stdout)

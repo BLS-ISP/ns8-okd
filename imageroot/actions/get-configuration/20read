@@ -36,7 +36,7 @@ def main() -> None:
         "lets_encrypt": _as_bool("OKD_LETS_ENCRYPT", True),
         "http2https": _as_bool("OKD_HTTP2HTTPS", True),
         "user_domain": os.environ.get("OKD_USER_DOMAIN", "").strip(),
-        "admin_group": os.environ.get("OKD_ADMIN_GROUP", "domain admins").strip(),
+        "admin_group": os.environ.get("OKD_ADMIN_GROUP", "Domain Admins").strip() or "Domain Admins",
         "nfs_enabled": _as_bool("OKD_NFS_ENABLED", False),
         "external_api_enabled": _as_bool("OKD_EXTERNAL_API_ENABLED", False),
         "server_module_id": os.environ.get("OKD_SERVER_MODULE_ID", "").strip(),

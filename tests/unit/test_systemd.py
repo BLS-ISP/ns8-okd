@@ -8,7 +8,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from okd import DEFAULT_IMAGES, systemd
+from okd import DEFAULT_IMAGES, config, systemd
 
 
 class TestRenderUnitFiles:
@@ -16,22 +16,38 @@ class TestRenderUnitFiles:
         self,
         tmp_path: Path,
         sample_server_env: dict[str, str],
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         state_dir = tmp_path / "state"
         systemd_dir = tmp_path / "systemd"
 
-        # Pre-create stale NFS unit to verify cleanup when NFS is disabled
+        # Pre-create stale NFS unit, existing dex config, and restored dex.db
         systemd_dir.mkdir(parents=True)
         stale_nfs = systemd_dir / "okd1-nfs.service"
         stale_nfs.write_text("stale", encoding="utf-8")
+        (state_dir / "dex" / "data").mkdir(parents=True)
+        dex_db = state_dir / "dex" / "data" / "dex.db"
+        dex_db.write_bytes(b"sqlite-data")
+        (state_dir / "dex" / "config.yaml").write_text("issuer: https://okd.example.com/dex\n", encoding="utf-8")
+
+        chowned: list[Path] = []
+        monkeypatch.setattr(systemd, "_chown_safe", lambda p, uid=1001, gid=1001: chowned.append(p))
+
+        # Also test reading DEX_CLIENT_SECRET from secrets.env instead of env dict
+        env = dict(sample_server_env)
+        secret_val = env.pop("DEX_CLIENT_SECRET")
+        config.write_secrets(state_dir, {"DEX_CLIENT_SECRET": secret_val})
 
         written = systemd.render_unit_files(
             module_id="okd1",
             role="server",
             state_dir=state_dir,
-            env=sample_server_env,
+            env=env,
             systemd_dir=systemd_dir,
         )
+        assert dex_db in chowned
+        assert (state_dir / "dex" / "config.yaml") in chowned
+        assert (state_dir / "console" / "oidc-client-secret") in chowned
 
         assert [p.name for p in written] == [
             "okd1-k3s.service",
@@ -39,11 +55,14 @@ class TestRenderUnitFiles:
             "okd1-console.service",
         ]
         assert not stale_nfs.exists()
+        assert (state_dir / "kubelet").is_dir()
+        assert (state_dir / "cni").is_dir()
+        assert (state_dir / "dex" / "data").is_dir()
 
-        # Verify OIDC client secret file was written
-        secret_file = state_dir / "dex" / "oidc-client-secret"
+        # Verify OIDC client secret file was written in state/console/
+        secret_file = state_dir / "console" / "oidc-client-secret"
         assert secret_file.exists()
-        assert secret_file.read_text(encoding="utf-8") == "super-secret-oidc-client-token"
+        assert secret_file.read_text(encoding="utf-8") == secret_val
 
         for unit_path in written:
             raw = unit_path.read_bytes()
@@ -51,38 +70,68 @@ class TestRenderUnitFiles:
             text = raw.decode("utf-8")
             assert "--pull=missing" in text
             assert "--pull=always" not in text
+            assert "EnvironmentFile=-" in text
+            assert "/agent.env" in text
+            assert "/secrets.env" in text
+            assert ":Z" not in text
 
         dex_text = (systemd_dir / "okd1-dex.service").read_text(encoding="utf-8")
-        assert "--publish 127.0.0.1:20002:5556" in dex_text
+        assert "--network=host" in dex_text
+        assert "--publish" not in dex_text
+        assert "/dex/data:/var/dex/data:z" in dex_text
+        assert "/dex/config.yaml:/etc/dex/config.yaml:ro,z" in dex_text
         assert DEFAULT_IMAGES["dex"] in dex_text
 
         console_text = (systemd_dir / "okd1-console.service").read_text(encoding="utf-8")
-        assert "--publish 127.0.0.1:20001:9000" in console_text
+        assert "--network=host" in console_text
+        assert "--publish" not in console_text
+        assert "--public-dir=/opt/bridge/static" in console_text
+        assert "--listen=http://127.0.0.1:20001" in console_text
+        assert "--add-host=okd.example.com:127.0.0.1" in console_text
+        assert "--k8s-mode-off-cluster-endpoint=https://127.0.0.1:6443" in console_text
+        assert "--k8s-mode-off-cluster-skip-verify-tls=true" in console_text
+        assert "--user-auth-oidc-token-scopes=email,groups,profile" in console_text
+        assert "--k8s-auth=oidc" not in console_text
+        assert "--user-auth-oidc-ca-file" not in console_text
+        assert "/console/oidc-client-secret:/etc/console/oidc-client-secret:ro,z" in console_text
         assert "ExecStartPre=" in console_text
         assert "/readyz" in console_text
-        assert "--base-address=https://okd.example.com" in console_text
-        assert "--user-auth-oidc-issuer-url=https://okd.example.com/dex" in console_text
         assert DEFAULT_IMAGES["console"] in console_text
 
         k3s_text = (systemd_dir / "okd1-k3s.service").read_text(encoding="utf-8")
+        assert "--cgroupns=host" in k3s_text
+        assert "--security-opt label=disable" in k3s_text
+        assert "-v /sys/fs/cgroup:/sys/fs/cgroup:rw" in k3s_text
+        assert "--tmpfs /run" in k3s_text
+        assert "--tmpfs /var/run" in k3s_text
+        assert "-v /lib/modules:/lib/modules:ro" in k3s_text
+        assert "/kubelet:/var/lib/kubelet:rshared" in k3s_text
+        assert "/cni:/var/lib/cni" in k3s_text
+        assert "--add-host=okd.example.com:127.0.0.1" in k3s_text
         assert "server --config=/etc/rancher/k3s/config.yaml" in k3s_text
         assert DEFAULT_IMAGES["k3s"] in k3s_text
 
-    def test_render_server_units_with_nfs_and_image_overrides(
+    def test_render_server_units_with_nfs_and_oidc_ca(
         self,
         tmp_path: Path,
         sample_server_env: dict[str, str],
     ) -> None:
+        ca_src = tmp_path / "traefik-default.pem"
+        ca_src.write_text("-----BEGIN CERTIFICATE-----\nTEST\n-----END CERTIFICATE-----\n", encoding="utf-8")
+
         env = dict(sample_server_env)
         env["OKD_NFS_ENABLED"] = "true"
-        env["NFS_GANESHA_IMAGE"] = "quay.io/nfs-ganesha/nfs-ganesha:v5.9"
+        env["OKD_OIDC_CA_FILE"] = str(ca_src)
+        env["NFS_GANESHA_IMAGE"] = "docker.io/izdock/nfs-ganesha:15.12-23"
 
+        state_dir = tmp_path / "state"
+        systemd_dir = tmp_path / "systemd"
         written = systemd.render_unit_files(
             module_id="okd1",
             role="server",
-            state_dir=tmp_path / "state",
+            state_dir=state_dir,
             env=env,
-            systemd_dir=tmp_path / "systemd",
+            systemd_dir=systemd_dir,
         )
         assert [p.name for p in written] == [
             "okd1-k3s.service",
@@ -91,13 +140,40 @@ class TestRenderUnitFiles:
             "okd1-nfs.service",
         ]
 
-        nfs_text = (tmp_path / "systemd" / "okd1-nfs.service").read_text(encoding="utf-8")
-        assert "--publish 10.5.4.1:20004:20004/tcp" in nfs_text
-        assert "/ganesha/ganesha.conf:/etc/ganesha/ganesha.conf:ro,Z" in nfs_text
-        assert "127.0.0.1" not in nfs_text
+        # OIDC CA copied & wired into both k3s and console
+        console_ca = state_dir / "console" / "oidc-ca.crt"
+        k3s_ca = state_dir / "k3s" / "oidc-ca.crt"
+        assert console_ca.is_file()
+        assert k3s_ca.is_file()
+        console_text = (systemd_dir / "okd1-console.service").read_text(encoding="utf-8")
+        assert "--user-auth-oidc-ca-file=/etc/console/oidc-ca.crt" in console_text
+        assert "/console/oidc-ca.crt:/etc/console/oidc-ca.crt:ro,z" in console_text
+        k3s_text = (systemd_dir / "okd1-k3s.service").read_text(encoding="utf-8")
+        assert "/k3s/oidc-ca.crt:/etc/rancher/k3s/oidc-ca.crt:ro" in k3s_text
+
+        # Re-rendering when OKD_OIDC_CA_FILE already points to console/oidc-ca.crt must not raise SameFileError
+        env_same = dict(env)
+        env_same["OKD_OIDC_CA_FILE"] = str(console_ca)
+        systemd.render_unit_files("okd1", "server", state_dir, env_same, systemd_dir)
+        assert console_ca.is_file()
+
+        # Clearing OKD_OIDC_CA_FILE removes stale oidc-ca.crt files
+        env_cleared = dict(env)
+        env_cleared.pop("OKD_OIDC_CA_FILE")
+        systemd.render_unit_files("okd1", "server", state_dir, env_cleared, systemd_dir)
+        assert not console_ca.exists()
+        assert not k3s_ca.exists()
+
+        nfs_text = (systemd_dir / "okd1-nfs.service").read_text(encoding="utf-8")
+        assert "--network=host" in nfs_text
+        assert "--publish" not in nfs_text
+        assert "--entrypoint /usr/bin/ganesha.nfsd" in nfs_text
+        assert "--cap-add=DAC_READ_SEARCH" in nfs_text
+        assert "--cap-add=SYS_RESOURCE" in nfs_text
+        assert "/ganesha/ganesha.conf:/etc/ganesha/ganesha.conf:ro,z" in nfs_text
         assert "--pull=missing" in nfs_text
         assert "--pull=always" not in nfs_text
-        assert "quay.io/nfs-ganesha/nfs-ganesha:v5.9" in nfs_text
+        assert "docker.io/izdock/nfs-ganesha:15.12-23" in nfs_text
 
     def test_render_agent_units_cleans_server_units(
         self,
@@ -122,6 +198,10 @@ class TestRenderUnitFiles:
 
         agent_text = written[0].read_text(encoding="utf-8")
         assert "agent --config=/etc/rancher/k3s/agent-config.yaml" in agent_text
+        assert "--cgroupns=host" in agent_text
+        assert "--security-opt label=disable" in agent_text
+        assert "/kubelet:/var/lib/kubelet:rshared" in agent_text
+        assert ":Z" not in agent_text
         assert "--pull=missing" in agent_text
         assert "--pull=always" not in agent_text
 

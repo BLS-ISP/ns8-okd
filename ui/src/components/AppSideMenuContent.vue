@@ -64,8 +64,8 @@
 </template>
 
 <script>
-import { mapState } from "vuex";
-import { UtilService } from "@nethserver/ns8-ui-lib";
+import { mapState, mapActions } from "vuex";
+import { QueryParamService, UtilService } from "@nethserver/ns8-ui-lib";
 import Cloud20 from "@carbon/icons-vue/es/cloud/20";
 import Activity20 from "@carbon/icons-vue/es/activity/20";
 import BareMetalServer20 from "@carbon/icons-vue/es/bare-metal-server/20";
@@ -81,25 +81,35 @@ export default {
     Settings20,
     Information20,
   },
-  mixins: [UtilService],
+  mixins: [QueryParamService, UtilService],
   computed: {
     ...mapState(["instanceName", "instanceLabel", "appName", "core", "role"]),
   },
   methods: {
+    ...mapActions(["setAppSideMenuShownInStore"]),
     isLinkActive(page) {
+      if (this.core) {
+        try {
+          return this.getPage() === page || this.$route.path === `/${page}`;
+        } catch (err) {
+          // Fall back to Vue router path
+        }
+      }
       return this.$route.path === `/${page}`;
     },
     navigateTo(page) {
-      if (this.$route.path !== `/${page}`) {
-        this.$router.push(`/${page}`);
-      }
       if (this.core && this.instanceName) {
         try {
           this.goToAppPage(this.instanceName, page);
         } catch (err) {
-          // Ignore when running outside NS8 core iframe
+          if (this.$route.path !== `/${page}`) {
+            this.$router.push(`/${page}`).catch(() => {});
+          }
         }
+      } else if (this.$route.path !== `/${page}`) {
+        this.$router.push(`/${page}`).catch(() => {});
       }
+      this.setAppSideMenuShownInStore(false);
     },
   },
 };

@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+import os
+import shutil
 import subprocess
 from pathlib import Path
 from string import Template
 
 from okd import DEFAULT_IMAGES
-from okd.config import write_text_atomic
+from okd.config import read_secrets, write_text_atomic
 
 _SYSTEMD_TEMPLATES_DIR = Path(__file__).resolve().parents[2] / "templates" / "systemd"
-_ALL_SERVICE_SUFFIXES = ("k3s", "dex", "console", "nfs")
+_NONROOT_UID = 1001
+_NONROOT_GID = 1001
 
 
 def _is_truthy(value: str | bool | None) -> bool:
@@ -19,6 +22,22 @@ def _is_truthy(value: str | bool | None) -> bool:
     if value is None:
         return False
     return str(value).strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _chown_safe(path: Path, uid: int = _NONROOT_UID, gid: int = _NONROOT_GID) -> None:
+    """Apply ``os.chown`` on POSIX root hosts; no-op on Windows or non-root tests."""
+    if hasattr(os, "chown"):
+        try:
+            os.chown(path, uid, gid)
+        except (PermissionError, OSError):
+            pass
+
+
+def _chmod_safe(path: Path, mode: int) -> None:
+    try:
+        os.chmod(path, mode)
+    except OSError:
+        pass
 
 
 def _resolve_images(env: dict[str, str]) -> dict[str, str]:
@@ -45,6 +64,50 @@ def _render_template(template_name: str, mapping: dict[str, str]) -> str:
     return rendered.replace("\r\n", "\n").replace("\r", "\n")
 
 
+def _copy_if_different(src: Path, dst: Path) -> None:
+    if src.resolve() != dst.resolve():
+        shutil.copyfile(src, dst)
+
+
+def _prepare_oidc_ca(
+    state_path: Path,
+    oidc_ca_source: str,
+) -> tuple[str, str, str]:
+    """Copy an explicit OIDC CA bundle for console & k3s when provided and present.
+
+    Removes stale ``oidc-ca.crt`` files when ``oidc_ca_source`` is empty.
+    Returns ``(k3s_ca_mount, console_ca_mount, console_ca_flag)``.
+    """
+    console_ca = state_path / "console" / "oidc-ca.crt"
+    k3s_ca = state_path / "k3s" / "oidc-ca.crt"
+
+    if not oidc_ca_source:
+        for stale in (console_ca, k3s_ca):
+            if stale.exists():
+                stale.unlink()
+        return "", "", ""
+    src = Path(oidc_ca_source)
+    if not src.is_file():
+        return "", "", ""
+
+    console_ca.parent.mkdir(parents=True, exist_ok=True)
+    _copy_if_different(src, console_ca)
+    _chmod_safe(console_ca, 0o644)
+    _chown_safe(console_ca)
+
+    k3s_ca.parent.mkdir(parents=True, exist_ok=True)
+    _copy_if_different(src, k3s_ca)
+    _chmod_safe(k3s_ca, 0o644)
+
+    state_posix = state_path.as_posix()
+    k3s_mount = f"-v {state_posix}/k3s/oidc-ca.crt:/etc/rancher/k3s/oidc-ca.crt:ro \\\n    "
+    console_mount = (
+        f"-v {state_posix}/console/oidc-ca.crt:/etc/console/oidc-ca.crt:ro,z \\\n    "
+    )
+    console_flag = " \\\n    --user-auth-oidc-ca-file=/etc/console/oidc-ca.crt"
+    return k3s_mount, console_mount, console_flag
+
+
 def render_unit_files(
     module_id: str,
     role: str,
@@ -55,8 +118,9 @@ def render_unit_files(
     """Render systemd service units for ``module_id`` (``server`` or ``agent``).
 
     - Always uses ``--pull=missing`` so service restarts never block on registry pulls.
-    - Binds Console and Dex strictly to ``127.0.0.1:${TCP_PORT_*}``.
-    - Binds optional NFS-Ganesha strictly to ``${WG_IP}:${TCP_PORT_NFS}``.
+    - Binds Console and Dex strictly to ``127.0.0.1`` via ``--network=host``.
+    - Binds optional NFS-Ganesha to ``WG_IP`` via ``Bind_addr`` with ``--network=host``.
+    - Prepares UID 1001 ownership for Dex data/config and Console OIDC secret.
     - Ensures pure LF (``\\n``) line endings.
     """
     mid = module_id.strip()
@@ -71,8 +135,50 @@ def render_unit_files(
     target_dir = Path(systemd_dir)
     target_dir.mkdir(parents=True, exist_ok=True)
 
+    # Ensure host bind-mount dirs exist for k3s kubelet & CNI persistence
+    (state_path / "kubelet").mkdir(parents=True, exist_ok=True)
+    (state_path / "cni").mkdir(parents=True, exist_ok=True)
+
     images = _resolve_images(env)
     nfs_enabled = _is_truthy(env.get("OKD_NFS_ENABLED", env.get("NFS_ENABLED", "false")))
+
+    k3s_ca_mount = ""
+    console_ca_mount = ""
+    console_ca_flag = ""
+
+    if role_clean == "server":
+        # Prepare UID 1001 directories & permissions for Dex
+        dex_dir = state_path / "dex"
+        dex_data_dir = dex_dir / "data"
+        dex_data_dir.mkdir(parents=True, exist_ok=True)
+        _chmod_safe(dex_dir, 0o750)
+        _chown_safe(dex_dir)
+        _chmod_safe(dex_data_dir, 0o700)
+        _chown_safe(dex_data_dir)
+        for child in dex_data_dir.iterdir():
+            _chown_safe(child)
+        dex_cfg_file = dex_dir / "config.yaml"
+        if dex_cfg_file.is_file():
+            _chmod_safe(dex_cfg_file, 0o600)
+            _chown_safe(dex_cfg_file)
+
+        # Prepare UID 1001 Console secret directory & OIDC client secret file
+        console_dir = state_path / "console"
+        console_dir.mkdir(parents=True, exist_ok=True)
+        _chmod_safe(console_dir, 0o700)
+        _chown_safe(console_dir)
+
+        disk_secrets = read_secrets(state_path)
+        dex_secret = env.get("DEX_CLIENT_SECRET") or disk_secrets.get("DEX_CLIENT_SECRET")
+        if dex_secret:
+            secret_file = console_dir / "oidc-client-secret"
+            write_text_atomic(secret_file, dex_secret.strip(), mode=0o600)
+            _chown_safe(secret_file)
+
+        oidc_ca_source = str(env.get("OKD_OIDC_CA_FILE", "")).strip()
+        k3s_ca_mount, console_ca_mount, console_ca_flag = _prepare_oidc_ca(
+            state_path, oidc_ca_source
+        )
 
     mapping: dict[str, str] = {
         "MODULE_ID": mid,
@@ -83,21 +189,15 @@ def render_unit_files(
         "TCP_PORT_DEX": str(env.get("TCP_PORT_DEX", "")).strip(),
         "TCP_PORT_INGRESS_HTTP": str(env.get("TCP_PORT_INGRESS_HTTP", "")).strip(),
         "TCP_PORT_NFS": str(env.get("TCP_PORT_NFS", "")).strip(),
+        "K3S_OIDC_CA_MOUNT": k3s_ca_mount,
+        "CONSOLE_OIDC_CA_MOUNT": console_ca_mount,
+        "CONSOLE_OIDC_CA_FLAG": console_ca_flag,
         **images,
     }
 
     written: list[Path] = []
 
     if role_clean == "server":
-        # Persist OIDC client secret file for origin-console if provided in env
-        dex_secret = env.get("DEX_CLIENT_SECRET")
-        if dex_secret:
-            write_text_atomic(
-                state_path / "dex" / "oidc-client-secret",
-                dex_secret.strip(),
-                mode=0o600,
-            )
-
         units_to_render: list[tuple[str, str]] = [
             ("k3s-server.service.tmpl", f"{mid}-k3s.service"),
             ("dex.service.tmpl", f"{mid}-dex.service"),
@@ -115,7 +215,6 @@ def render_unit_files(
             write_text_atomic(unit_path, _render_template(tmpl_name, mapping), mode=0o644)
             written.append(unit_path)
     else:
-        # Agent role only runs k3s-agent; remove any stale server-only units
         k3s_unit = target_dir / f"{mid}-k3s.service"
         write_text_atomic(
             k3s_unit,
@@ -183,7 +282,6 @@ def stop_and_remove_services(
     target_dir = Path(systemd_dir)
     removed: list[str] = []
 
-    # Stop dependent services first, then k3s
     for suffix in ("console", "dex", "nfs", "k3s"):
         unit_name = f"{mid}-{suffix}.service"
         unit_path = target_dir / unit_name

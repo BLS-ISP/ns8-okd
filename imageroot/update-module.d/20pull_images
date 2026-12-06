@@ -7,7 +7,7 @@ images_to_pull=()
 
 add_image() {
     local img="$1"
-    if [[ -n "${img}" && -z "${seen_images[${img}]:-}" ]]; then
+    if [[ -n "${img}" && "${img}" != "None" && "${img}" != "null" && -z "${seen_images[${img}]:-}" ]]; then
         seen_images["${img}"]=1
         images_to_pull+=("${img}")
     fi
@@ -21,9 +21,10 @@ for var_name in K3S_IMAGE ORIGIN_CONSOLE_IMAGE DEX_IMAGE NFS_GANESHA_IMAGE; do
 done
 
 # Also catch any additional *_IMAGE or IMAGE_* variables exported by NS8
+# while explicitly skipping PREV_* and NS8 core image metadata variables.
 while IFS='=' read -r name value; do
     case "${name}" in
-        IMAGE_ID|IMAGE_URL|IMAGE_DIGEST|IMAGE_REPOPATH)
+        PREV_*|IMAGE_ID|IMAGE_URL|IMAGE_DIGEST|IMAGE_REPOPATH|IMAGE_REOPODIGEST)
             continue
             ;;
         *_IMAGE|IMAGE_*)
@@ -37,7 +38,7 @@ if [[ "${#images_to_pull[@]}" -eq 0 ]]; then
     add_image "docker.io/rancher/k3s:v1.31.4-k3s1"
     add_image "quay.io/openshift/origin-console:4.17"
     add_image "ghcr.io/dexidp/dex:v2.41.1"
-    add_image "quay.io/nfs-ganesha/nfs-ganesha:v5.9"
+    add_image "docker.io/izdock/nfs-ganesha:15.12-23"
 fi
 
 for image in "${images_to_pull[@]}"; do

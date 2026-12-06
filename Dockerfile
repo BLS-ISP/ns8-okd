@@ -40,6 +40,6 @@ LABEL org.opencontainers.image.source="https://github.com/BLS-ISP/ns8-okd" \
       org.nethserver.rootfull="1" \
       org.nethserver.max-per-node="1" \
       org.nethserver.min-core="3.0.0" \
-      org.nethserver.images="docker.io/rancher/k3s:v1.31.4-k3s1 quay.io/openshift/origin-console:4.17 ghcr.io/dexidp/dex:v2.41.1 quay.io/nfs-ganesha/nfs-ganesha:v5.9"
+      org.nethserver.images="docker.io/rancher/k3s:v1.31.4-k3s1 quay.io/openshift/origin-console:4.17 ghcr.io/dexidp/dex:v2.41.1 docker.io/izdock/nfs-ganesha:15.12-23"
 
 ENTRYPOINT ["/"]

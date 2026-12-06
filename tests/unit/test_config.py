@@ -43,7 +43,6 @@ class TestBasicHelpers:
         hashed = config.hash_password_bcrypt("NS8-OKD-Admin#2026", rounds=4)
         assert hashed.startswith("$2b$04$")
         assert len(hashed) == 60
-        # Verify pure-Python hash against C bcrypt implementation!
         assert bcrypt.checkpw(b"NS8-OKD-Admin#2026", hashed.encode("ascii"))
         assert not bcrypt.checkpw(b"wrong-password", hashed.encode("ascii"))
 
@@ -56,6 +55,39 @@ class TestBasicHelpers:
             config.hash_password_bcrypt("secret", rounds=32)
 
 
+class TestSecretsStorage:
+    def test_write_and_read_secrets_roundtrip(self, tmp_path: Path) -> None:
+        assert config.read_secrets(tmp_path) == {}
+        bcrypt_hash = config.hash_password_bcrypt("AdminPass123", rounds=4)
+        secrets_map = {
+            "K3S_TOKEN": "k3s-token-value",
+            "DEX_CLIENT_SECRET": "dex-secret-value",
+            "LOCAL_ADMIN_PASSWORD": "AdminPass123",
+            "LOCAL_ADMIN_HASH": bcrypt_hash,
+        }
+        path = config.write_secrets(tmp_path, secrets_map)
+        assert path == tmp_path / "secrets.env"
+        raw = path.read_bytes()
+        assert b"\r" not in raw
+        assert config.read_secrets(tmp_path) == secrets_map
+
+    def test_read_secrets_ignores_comments_and_unquotes(self, tmp_path: Path) -> None:
+        (tmp_path / "secrets.env").write_text(
+            '# comment\n\nK3S_TOKEN="tok123"\nLOCAL_ADMIN_HASH=$2b$10$abc$def\n',
+            encoding="utf-8",
+        )
+        assert config.read_secrets(tmp_path) == {
+            "K3S_TOKEN": "tok123",
+            "LOCAL_ADMIN_HASH": "$2b$10$abc$def",
+        }
+
+    def test_write_secrets_validation(self, tmp_path: Path) -> None:
+        with pytest.raises(ValueError):
+            config.write_secrets(tmp_path, {"BAD=KEY": "val"})
+        with pytest.raises(ValueError):
+            config.write_secrets(tmp_path, {"K3S_TOKEN": "line1\nline2"})
+
+
 class TestK3sConfigs:
     def test_build_k3s_server_config(self) -> None:
         cfg = config.build_k3s_server_config(
@@ -64,10 +96,12 @@ class TestK3sConfigs:
             dex_issuer="https://okd.example.com/dex/",
             state_dir="/var/lib/nethserver/okd1/state",
             external_san="203.0.113.10",
+            oidc_ca_file="/etc/rancher/k3s/oidc-ca.crt",
         )
         assert cfg["node-ip"] == "10.5.4.1"
         assert cfg["advertise-address"] == "10.5.4.1"
         assert cfg["flannel-iface"] == "wg0"
+        assert cfg["flannel-backend"] == "host-gw"
         assert cfg["disable"] == ["traefik", "servicelb"]
         assert cfg["write-kubeconfig-mode"] == "0600"
         assert cfg["tls-san"] == [
@@ -82,16 +116,20 @@ class TestK3sConfigs:
         assert "oidc-client-id=okd-console" in api_args
         assert "oidc-username-claim=email" in api_args
         assert "oidc-groups-claim=groups" in api_args
+        assert "oidc-ca-file=/etc/rancher/k3s/oidc-ca.crt" in api_args
 
-    def test_build_k3s_server_config_deduplicates_san(self) -> None:
+    def test_build_k3s_server_config_without_wg0_and_dedup_san(self) -> None:
         cfg = config.build_k3s_server_config(
             wg_ip="10.5.4.1",
             console_host="okd.example.com",
             dex_issuer="https://okd.example.com/dex",
             state_dir="/var/lib/nethserver/okd1/state",
             external_san="okd.example.com",
+            flannel_iface=None,
         )
         assert cfg["tls-san"].count("okd.example.com") == 1
+        assert "flannel-iface" not in cfg
+        assert "flannel-backend" not in cfg
 
     def test_build_k3s_server_config_invalid_inputs(self) -> None:
         with pytest.raises(ValueError):
@@ -118,9 +156,12 @@ class TestK3sConfigs:
             "node-name": "ns8-worker-2",
         }
 
-    def test_build_k3s_agent_config_without_node_name_and_errors(self) -> None:
-        cfg = config.build_k3s_agent_config("10.5.4.2", "https://10.5.4.1:6443", "tok")
+    def test_build_k3s_agent_config_without_wg0_and_errors(self) -> None:
+        cfg = config.build_k3s_agent_config(
+            "10.5.4.2", "https://10.5.4.1:6443", "tok", flannel_iface=None
+        )
         assert "node-name" not in cfg
+        assert "flannel-iface" not in cfg
         with pytest.raises(ValueError):
             config.build_k3s_agent_config("", "https://10.5.4.1:6443", "tok")
         with pytest.raises(ValueError):
@@ -130,7 +171,7 @@ class TestK3sConfigs:
 
 
 class TestDexConfig:
-    def test_build_dex_config_local_only(self) -> None:
+    def test_build_dex_config_local_only_host_network(self) -> None:
         pw_hash = config.hash_password_bcrypt("adminpass", rounds=4)
         cfg = config.build_dex_config(
             issuer_url="https://okd.example.com/dex/",
@@ -141,8 +182,12 @@ class TestDexConfig:
             local_admin_email="admin@okd.example.com",
             local_admin_hash=pw_hash,
             ldap_cfg=None,
+            dex_port=20002,
         )
         assert cfg["issuer"] == "https://okd.example.com/dex"
+        assert cfg["web"]["http"] == "127.0.0.1:20002"
+        assert "telemetry" not in cfg
+        assert cfg["storage"]["config"]["file"] == "/var/dex/data/dex.db"
         assert cfg["enablePasswordDB"] is True
         assert cfg["staticPasswords"][0]["email"] == "admin@okd.example.com"
         assert cfg["staticPasswords"][0]["hash"] == pw_hash
@@ -182,7 +227,7 @@ class TestDexConfig:
         assert conn["config"]["groupSearch"]["filter"] == "(objectClass=group)"
         assert conn["config"]["bindDN"] == "cn=ldapservice,dc=ad,dc=example,dc=com"
 
-    def test_build_dex_config_with_openldap_rfc2307(self) -> None:
+    def test_build_dex_config_with_openldap_rfc2307_email_suffix(self) -> None:
         pw_hash = config.hash_password_bcrypt("adminpass", rounds=4)
         cfg = config.build_dex_config(
             issuer_url="https://okd.example.com/dex",
@@ -199,11 +244,15 @@ class TestDexConfig:
                 "base_dn": "dc=directory,dc=nh",
                 "tls": False,
             },
+            web_http_addr="127.0.0.1:20099",
         )
+        assert cfg["web"]["http"] == "127.0.0.1:20099"
         conn = cfg["connectors"][0]
         assert conn["config"]["host"] == "127.0.0.1:20011"
         assert conn["config"]["insecureNoSSL"] is True
         assert conn["config"]["userSearch"]["username"] == "uid"
+        assert conn["config"]["userSearch"]["emailSuffix"] == "ldap.example.com"
+        assert not conn["config"]["userSearch"]["emailSuffix"].startswith("@")
         assert conn["config"]["groupSearch"]["filter"] == "(objectClass=posixGroup)"
         assert "bindDN" not in conn["config"]
 
@@ -216,13 +265,26 @@ class TestDexConfig:
             config.build_dex_config("https://i", "id", "sec", "", "admin", "a@b.c", "$2b$10$abc")
         with pytest.raises(ValueError):
             config.build_dex_config("https://i", "id", "sec", "https://cb", "admin", "a@b.c", "plaintext")
+        with pytest.raises(ValueError):
+            config.build_dex_config(
+                "https://i", "id", "sec", "https://cb", "admin", "a@b.c", "$2b$10$abc", dex_port=99999
+            )
 
 
 class TestGaneshaAndManifests:
     def test_build_ganesha_config(self) -> None:
-        rendered = config.build_ganesha_config("/export", 20004, "10.5.4.0/24")
+        rendered = config.build_ganesha_config("/export", 20004, "10.5.4.0/24", bind_addr="10.5.4.1")
         assert "\r" not in rendered
+        assert "Bind_addr = 10.5.4.1;" in rendered
         assert "NFS_Port = 20004;" in rendered
+        assert "Enable_NLM = false;" in rendered
+        assert "Enable_RQUOTA = false;" in rendered
+        assert "Enable_Metrics = false;" in rendered
+        assert "Allow_Numeric_Owners = true;" in rendered
+        assert "Only_Numeric_Owners = true;" in rendered
+        assert "Idmapping_Active = false;" in rendered
+        assert "Access_Type = NONE;" in rendered
+        assert "Plugins_Dir" not in rendered
         assert 'Path = "/export";' in rendered
         assert "Clients = 10.5.4.0/24;" in rendered
 
@@ -233,16 +295,19 @@ class TestGaneshaAndManifests:
             config.build_ganesha_config("/export", 70000)
         with pytest.raises(ValueError):
             config.build_ganesha_config("/export", 20004, "")
+        with pytest.raises(ValueError):
+            config.build_ganesha_config("/export", 20004, "10.5.4.0/24", bind_addr="")
 
     def test_render_manifests_nfs_enabled_then_disabled(self, tmp_path: Path) -> None:
         written = config.render_manifests(
             state_dir=tmp_path,
             ingress_http_port=20003,
             admin_email="admin@okd.example.com",
-            admin_group="domain admins",
+            admin_group="Domain Admins",
             nfs_enabled=True,
             wg_ip="10.5.4.1",
             nfs_port=20004,
+            ingress_https_port=20005,
         )
         names = [p.name for p in written]
         assert names == [
@@ -255,25 +320,35 @@ class TestGaneshaAndManifests:
         for path in written:
             raw = path.read_bytes()
             assert b"\r" not in raw, f"CRLF found in {path}"
-            # Ensure every rendered YAML document parses cleanly
             docs = list(yaml.safe_load_all(raw.decode("utf-8")))
             assert len(docs) >= 1
 
         ingress_text = (tmp_path / "k3s/server/manifests/10-ingress-nginx.yaml").read_text(encoding="utf-8")
-        assert 'bind-address: "127.0.0.1"' in ingress_text
+        assert 'bind-address-ipv4: "127.0.0.1"' in ingress_text
+        assert 'disable-ipv6: "true"' in ingress_text
+        assert 'healthCheckHost: "127.0.0.1"' in ingress_text
+        assert "bind-address:" not in ingress_text
         assert 'http-port: "20003"' in ingress_text
-        assert 'https-port: "0"' in ingress_text
+        assert 'https-port: "20005"' in ingress_text
+        assert "https: 20005" in ingress_text
+        assert 'https-port: "0"' not in ingress_text
 
         olm_text = (tmp_path / "k3s/server/manifests/20-olm.yaml").read_text(encoding="utf-8")
-        assert "v0.29.0" in olm_text
+        assert "v0.46.0" in olm_text
+        assert "docker.io/alpine/k8s:1.31.4" in olm_text
+        assert "pipefail" not in olm_text
         assert "$${" not in olm_text
 
         rbac_text = (tmp_path / "k3s/server/manifests/30-rbac.yaml").read_text(encoding="utf-8")
         assert '"admin@okd.example.com"' in rbac_text
-        assert '"domain admins"' in rbac_text
+        assert '"Domain Admins"' in rbac_text
 
         nfs_text = (tmp_path / "k3s/server/manifests/40-csi-nfs.yaml").read_text(encoding="utf-8")
         assert 'version: "v4.9.0"' in nfs_text
+        assert "name: okd-nfs-provisioner-secret" in nfs_text
+        assert 'mountOptions: "nfsvers=4.1,port=20004"' in nfs_text
+        assert "csi.storage.k8s.io/provisioner-secret-name: okd-nfs-provisioner-secret" in nfs_text
+        assert "csi.storage.k8s.io/provisioner-secret-namespace: kube-system" in nfs_text
         assert "name: okd-nfs-rwx" in nfs_text
         assert 'server: "10.5.4.1"' in nfs_text
         assert "port=20004" in nfs_text
@@ -300,6 +375,12 @@ class TestGaneshaAndManifests:
     def test_render_manifests_validation(self, tmp_path: Path) -> None:
         with pytest.raises(ValueError):
             config.render_manifests(tmp_path, 0, "a@b.c", None, False, "10.5.4.1", 20004)
+        with pytest.raises(ValueError):
+            config.render_manifests(tmp_path, 80, "a@b.c", None, False, "10.5.4.1", 20004)
+        with pytest.raises(ValueError):
+            config.render_manifests(tmp_path, 20003, "a@b.c", None, False, "10.5.4.1", 20004, ingress_https_port=443)
+        with pytest.raises(ValueError):
+            config.render_manifests(tmp_path, 20003, "a@b.c", None, False, "10.5.4.1", 20004, ingress_https_port=20003)
         with pytest.raises(ValueError):
             config.render_manifests(tmp_path, 20003, "", None, False, "10.5.4.1", 20004)
         with pytest.raises(ValueError):
@@ -334,18 +415,15 @@ class TestAtomicWritersAndYamlFallback:
                 ],
             },
         }
-        # Native PyYAML path
         p1 = tmp_path / "native.yaml"
         config.write_yaml_atomic(p1, sample)
         assert b"\r" not in p1.read_bytes()
         assert yaml.safe_load(p1.read_text(encoding="utf-8")) == sample
 
-        # Pure-Python fallback serializer + loader
         monkeypatch.setattr(config, "_yaml", None)
         p2 = tmp_path / "fallback.yaml"
         config.write_yaml_atomic(p2, sample)
         raw_text = p2.read_text(encoding="utf-8")
         assert "\r" not in raw_text
-        # Must parse with real PyYAML AND with our fallback loader
         assert yaml.safe_load(raw_text) == sample
         assert config.load_yaml(raw_text) == sample

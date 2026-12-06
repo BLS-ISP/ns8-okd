@@ -15,7 +15,7 @@ elif os.environ.get("AGENT_INSTALL_DIR"):
 import agent  # noqa: E402
 import agent.tasks  # noqa: E402
 from okd.systemd import stop_and_remove_services  # noqa: E402
-from okd.traefik import route_instance_names  # noqa: E402
+from okd.traefik import remove_apps_dynamic_config  # noqa: E402
 
 
 def _remove_podman_containers(module_id: str) -> None:
@@ -33,7 +33,6 @@ def _remove_podman_containers(module_id: str) -> None:
         text=True,
     )
 
-    # Also clean up any remaining containers prefixed with `${module_id}-`
     listed = subprocess.run(
         ["podman", "ps", "-a", "--filter", f"name=^{module_id}-", "--format", "{{.ID}}"],
         check=False,
@@ -51,30 +50,36 @@ def _remove_podman_containers(module_id: str) -> None:
         )
 
 
+def _resolve_traefik_agent_id() -> str:
+    resolver = getattr(agent, "resolve_agent_id", None)
+    if callable(resolver):
+        try:
+            traefik_id = resolver("traefik@node")
+            if traefik_id:
+                return str(traefik_id)
+        except Exception:
+            pass
+    node_id = os.environ.get("NODE_ID", "1")
+    rdb = agent.redis_connect(use_replica=True)
+    raw = rdb.get(f"node/{node_id}/default_instance/traefik")
+    if isinstance(raw, bytes):
+        raw = raw.decode("utf-8")
+    if raw:
+        raw_s = str(raw).strip()
+        return raw_s if raw_s.startswith("module/") else f"module/{raw_s}"
+    return ""
+
+
 def _delete_traefik_routes(module_id: str) -> None:
     try:
-        traefik_id = None
-        resolver = getattr(agent, "resolve_agent_id", None)
-        if callable(resolver):
-            try:
-                traefik_id = resolver("traefik@node")
-            except Exception:
-                traefik_id = None
-        if not traefik_id:
-            node_id = os.environ.get("NODE_ID", "1")
-            rdb = agent.redis_connect()
-            raw = rdb.get(f"node/{node_id}/default_instance/traefik")
-            if isinstance(raw, bytes):
-                raw = raw.decode("utf-8")
-            if raw:
-                raw_s = str(raw).strip()
-                traefik_id = raw_s if raw_s.startswith("module/") else f"module/{raw_s}"
+        traefik_id = _resolve_traefik_agent_id()
         if not traefik_id:
             return
+        traefik_inst = traefik_id.removeprefix("module/").strip()
 
-        for instance in route_instance_names(module_id):
+        for instance in (f"{module_id}-console", f"{module_id}-dex"):
             response = agent.tasks.run(
-                agent_id=str(traefik_id),
+                agent_id=traefik_id,
                 action="delete-route",
                 data={"instance": instance},
             )
@@ -83,27 +88,26 @@ def _delete_traefik_routes(module_id: str) -> None:
                     f"Notice: delete-route for {instance} returned exit_code={response.get('exit_code')}",
                     file=sys.stderr,
                 )
+
+        remove_apps_dynamic_config(traefik_instance=traefik_inst, module_id=module_id)
     except Exception as exc:
         print(f"Warning: Traefik route cleanup encountered an error: {exc}", file=sys.stderr)
 
 
 def _close_firewall_rule(module_id: str) -> None:
-    if os.environ.get("OKD_EXTERNAL_API_ENABLED", "false").strip().lower() != "true":
-        return
-    node_id = os.environ.get("NODE_ID", "1")
     try:
-        response = agent.tasks.run(
-            agent_id=f"node/{node_id}",
-            action="remove-service",
-            data={"service": f"{module_id}-k8s-api"},
-        )
-        if response.get("exit_code", 0) != 0:
-            print(
-                f"Notice: firewall remove-service returned exit_code={response.get('exit_code')}",
-                file=sys.stderr,
-            )
+        agent.remove_public_service(f"{module_id}-k8s-api")
     except Exception as exc:
-        print(f"Warning: firewall cleanup encountered an error: {exc}", file=sys.stderr)
+        print(f"Notice: firewall cleanup skipped: {exc}", file=sys.stderr)
+
+
+def _unbind_user_domains() -> None:
+    try:
+        binder = getattr(agent, "bind_user_domains", None)
+        if callable(binder):
+            binder([])
+    except Exception as exc:
+        print(f"Warning: could not unbind user domains: {exc}", file=sys.stderr)
 
 
 def main() -> None:
@@ -112,6 +116,7 @@ def main() -> None:
 
     stop_and_remove_services(module_id=module_id)
     _remove_podman_containers(module_id)
+    _unbind_user_domains()
 
     if role == "server":
         _delete_traefik_routes(module_id)

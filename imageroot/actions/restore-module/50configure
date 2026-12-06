@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -13,7 +14,8 @@ if _PYPKG.is_dir():
 elif os.environ.get("AGENT_INSTALL_DIR"):
     sys.path.insert(0, str(Path(os.environ["AGENT_INSTALL_DIR"]) / "pypkg"))
 
-from okd.config import get_state_dir  # noqa: E402
+import agent  # noqa: E402
+from okd.config import get_state_dir, read_secrets  # noqa: E402
 
 
 def _as_bool(env: dict[str, str], key: str, default: bool = False) -> bool:
@@ -36,17 +38,96 @@ def _load_state_env(state_dir: Path) -> dict[str, str]:
     return merged
 
 
+def _restore_sqlite_file(backup_db: Path, target_db: Path) -> None:
+    if not backup_db.is_file():
+        return
+    target_db.parent.mkdir(parents=True, exist_ok=True)
+    for suffix in ("-wal", "-shm"):
+        stale = Path(f"{target_db}{suffix}")
+        if stale.exists():
+            stale.unlink()
+    tmp_db = Path(f"{target_db}.restore.tmp")
+    shutil.copy2(backup_db, tmp_db)
+    os.chmod(tmp_db, 0o600)
+    os.replace(tmp_db, target_db)
+
+
+def _restore_backup_snapshots(state_dir: Path) -> None:
+    backup_dir = state_dir / "backup"
+    if not backup_dir.is_dir():
+        return
+
+    # 1. Restore k3s SQLite snapshot (and unlink stale WAL/SHM files)
+    _restore_sqlite_file(
+        backup_dir / "k3s-state.db",
+        state_dir / "k3s" / "server" / "db" / "state.db",
+    )
+
+    # 2. Restore Dex SQLite snapshot (and unlink stale WAL/SHM files)
+    _restore_sqlite_file(
+        backup_dir / "dex.db",
+        state_dir / "dex" / "data" / "dex.db",
+    )
+
+    # 3. Restore k3s server token if backed up
+    backup_token = backup_dir / "token"
+    if backup_token.is_file():
+        target_token = state_dir / "k3s" / "server" / "token"
+        target_token.parent.mkdir(parents=True, exist_ok=True)
+        tmp_token = Path(f"{target_token}.restore.tmp")
+        shutil.copy2(backup_token, tmp_token)
+        os.chmod(tmp_token, 0o600)
+        os.replace(tmp_token, target_token)
+
+
 def main() -> None:
     module_id = os.environ["MODULE_ID"]
     state_dir = get_state_dir(module_id)
-    env = _load_state_env(state_dir)
 
+    # Restore SQLite and token snapshots extracted by 10restore before starting services
+    _restore_backup_snapshots(state_dir)
+
+    env = _load_state_env(state_dir)
     role = env.get("OKD_ROLE", "server").strip().lower()
     configured = _as_bool(env, "OKD_CONFIGURED", False)
-    host = env.get("OKD_HOST", "").strip().lower()
-
-    if not configured or role != "server" or not host:
+    if not configured:
         return
+
+    configure_dir = Path(__file__).resolve().parents[1] / "configure-module"
+
+    if role == "agent":
+        secrets = read_secrets(state_dir)
+        server_url = env.get("OKD_SERVER_URL", "").strip()
+        join_token = secrets.get("K3S_TOKEN", "").strip()
+        if not server_url or not join_token:
+            return
+        payload = {
+            "role": "agent",
+            "server_module_id": env.get("OKD_SERVER_MODULE_ID", "").strip(),
+            "server_url": server_url,
+            "join_token": join_token,
+        }
+        payload_json = json.dumps(payload)
+        for step in ("20configure", "80start_services"):
+            step_path = configure_dir / step
+            step_env = _load_state_env(state_dir)
+            subprocess.run(
+                [sys.executable, str(step_path)],
+                input=payload_json if step == "20configure" else "",
+                text=True,
+                env=step_env,
+                check=True,
+            )
+        return
+
+    host = env.get("OKD_HOST", "").strip().lower()
+    if role != "server" or not host:
+        return
+
+    user_domain = env.get("OKD_USER_DOMAIN", "").strip()
+    binder = getattr(agent, "bind_user_domains", None)
+    if callable(binder):
+        binder([user_domain] if user_domain else [])
 
     payload = {
         "role": "server",
@@ -54,15 +135,13 @@ def main() -> None:
         "apps_domain": env.get("OKD_APPS_DOMAIN", "").strip().lower() or f"apps.{host}",
         "lets_encrypt": _as_bool(env, "OKD_LETS_ENCRYPT", True),
         "http2https": _as_bool(env, "OKD_HTTP2HTTPS", True),
-        "user_domain": env.get("OKD_USER_DOMAIN", "").strip(),
-        "admin_group": env.get("OKD_ADMIN_GROUP", "domain admins").strip(),
+        "user_domain": user_domain,
+        "admin_group": env.get("OKD_ADMIN_GROUP", "Domain Admins").strip() or "Domain Admins",
         "nfs_enabled": _as_bool(env, "OKD_NFS_ENABLED", False),
         "external_api_enabled": _as_bool(env, "OKD_EXTERNAL_API_ENABLED", False),
     }
 
-    configure_dir = Path(__file__).resolve().parents[1] / "configure-module"
     payload_json = json.dumps(payload)
-
     for step in ("20configure", "30traefik", "40firewall", "80start_services"):
         step_path = configure_dir / step
         step_env = _load_state_env(state_dir)

@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v1.0.0 or v1.0.0-testing.1)"
+        description: "Release tag (e.g. v1.0.1 or v1.0.1-testing.1)"
         required: true
         type: string
 
@@ -106,7 +106,7 @@ jobs:
                   "docker.io/rancher/k3s:v1.31.4-k3s1 "
                   "quay.io/openshift/origin-console:4.17 "
                   "ghcr.io/dexidp/dex:v2.41.1 "
-                  "quay.io/nfs-ganesha/nfs-ganesha:v5.9"
+                  "docker.io/izdock/nfs-ganesha:15.12-23"
               ),
           }
           for key, value in expected.items():
@@ -135,12 +135,27 @@ jobs:
           docker tag "${IMAGE_NAME}" "${IMAGE_NAME}:${CHANNEL_TAG}"
           docker push "${IMAGE_NAME}:${CHANNEL_TAG}"
 
-      - name: Generate NS8 Software Repository metadata (repodata.json)
+      - name: Fetch existing gh-pages repodata.json (if present)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p release-artifacts
+          if git ls-remote --exit-code --heads "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" gh-pages >/dev/null 2>&1; then
+            git fetch "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" gh-pages:refs/remotes/origin/gh-pages --depth=1
+            if git show origin/gh-pages:repodata.json > release-artifacts/prev-repodata.json 2>/dev/null; then
+              echo "Fetched existing repodata.json from gh-pages for version history merge."
+            fi
+          fi
+
+      - name: Generate NS8 Software Repository metadata (repodata.json) and logo
         env:
           REPO_OWNER: ${{ steps.meta.outputs.owner }}
           VERSION: ${{ steps.meta.outputs.version }}
           IS_PRERELEASE: ${{ steps.meta.outputs.is_prerelease }}
         run: |
+          test -f ui/src/assets/module_default_logo.png
+          cp ui/src/assets/module_default_logo.png release-artifacts/logo.png
+
           python3 - <<'EOF'
           import json, os, pathlib
 
@@ -153,47 +168,66 @@ jobs:
           image_repo = f"ghcr.io/{owner}/okd"
           metadata["id"] = "okd"
           metadata["source"] = image_repo
-          metadata["versions"] = [
-              {
-                  "tag": version,
-                  "testing": is_testing,
-                  "labels": {
-                      "org.opencontainers.image.source": "https://github.com/BLS-ISP/ns8-okd",
-                      "org.opencontainers.image.title": "NethServer 8 OKD Module",
-                      "org.opencontainers.image.description": (
-                          "Lightweight containerized Kubernetes (k3s) with OKD Web Console, "
-                          "OLM, Helm, and 1-click multi-node scaling for NethServer 8"
-                      ),
-                      "org.opencontainers.image.vendor": "BLS-ISP",
-                      "org.opencontainers.image.licenses": "GPL-3.0-or-later",
-                      "org.nethserver.name": "okd",
-                      "org.nethserver.description": (
-                          "Lightweight containerized Kubernetes (k3s) with OKD Web Console, "
-                          "OLM, Helm, and 1-click multi-node scaling for NethServer 8"
-                      ),
-                      "org.nethserver.rootfull": "1",
-                      "org.nethserver.max-per-node": "1",
-                      "org.nethserver.min-core": "3.0.0",
-                      "org.nethserver.tcp-ports-demand": "5",
-                      "org.nethserver.authorizations": "traefik@any:routeadm node:fwadm cluster:accountconsumer",
-                      "org.nethserver.images": (
-                          "docker.io/rancher/k3s:v1.31.4-k3s1 "
-                          "quay.io/openshift/origin-console:4.17 "
-                          "ghcr.io/dexidp/dex:v2.41.1 "
-                          "quay.io/nfs-ganesha/nfs-ganesha:v5.9"
-                      ),
-                  },
-              }
-          ]
+          metadata["logo"] = "logo.png"
+          metadata.setdefault("screenshots", [])
+
+          new_entry = {
+              "tag": version,
+              "testing": is_testing,
+              "labels": {
+                  "org.opencontainers.image.source": "https://github.com/BLS-ISP/ns8-okd",
+                  "org.opencontainers.image.title": "NethServer 8 OKD Module",
+                  "org.opencontainers.image.description": (
+                      "Lightweight containerized Kubernetes (k3s) with OKD Web Console, "
+                      "OLM, Helm, and 1-click multi-node scaling for NethServer 8"
+                  ),
+                  "org.opencontainers.image.vendor": "BLS-ISP",
+                  "org.opencontainers.image.licenses": "GPL-3.0-or-later",
+                  "org.nethserver.name": "okd",
+                  "org.nethserver.description": (
+                      "Lightweight containerized Kubernetes (k3s) with OKD Web Console, "
+                      "OLM, Helm, and 1-click multi-node scaling for NethServer 8"
+                  ),
+                  "org.nethserver.rootfull": "1",
+                  "org.nethserver.max-per-node": "1",
+                  "org.nethserver.min-core": "3.0.0",
+                  "org.nethserver.tcp-ports-demand": "5",
+                  "org.nethserver.authorizations": "traefik@any:routeadm node:fwadm cluster:accountconsumer",
+                  "org.nethserver.images": (
+                      "docker.io/rancher/k3s:v1.31.4-k3s1 "
+                      "quay.io/openshift/origin-console:4.17 "
+                      "ghcr.io/dexidp/dex:v2.41.1 "
+                      "docker.io/izdock/nfs-ganesha:15.12-23"
+                  ),
+              },
+          }
+
+          existing_versions = []
+          prev_path = pathlib.Path("release-artifacts/prev-repodata.json")
+          if prev_path.exists():
+              try:
+                  prev_data = json.loads(prev_path.read_text(encoding="utf-8"))
+                  if isinstance(prev_data, list):
+                      for app in prev_data:
+                          if app.get("id") == "okd" and isinstance(app.get("versions"), list):
+                              existing_versions = [
+                                  v for v in app["versions"] if v.get("tag") != version
+                              ]
+                              break
+              except Exception as exc:
+                  print(f"Warning: could not parse previous repodata.json: {exc}")
+
+          metadata["versions"] = [new_entry] + existing_versions
 
           out_dir = pathlib.Path("release-artifacts")
           out_dir.mkdir(exist_ok=True)
           (out_dir / "repodata.json").write_text(
               json.dumps([metadata], indent=2) + "\n", encoding="utf-8"
           )
+          print("Generated repodata.json with versions:", [v["tag"] for v in metadata["versions"]])
           EOF
 
-      - name: Publish GitHub Release with NS8 repository metadata
+      - name: Publish GitHub Release with NS8 repository metadata and logo
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RAW_TAG: ${{ steps.meta.outputs.raw_tag }}
@@ -214,13 +248,13 @@ jobs:
           \`\`\`
           EOF
           if gh release view "${RAW_TAG}" >/dev/null 2>&1; then
-            gh release upload "${RAW_TAG}" release-artifacts/repodata.json --clobber
+            gh release upload "${RAW_TAG}" release-artifacts/repodata.json release-artifacts/logo.png --clobber
             gh release edit "${RAW_TAG}" \
               --title "ns8-okd ${RAW_TAG}" \
               --notes-file release-artifacts/notes.md
           else
             gh_args=(
-              release create "${RAW_TAG}" release-artifacts/repodata.json
+              release create "${RAW_TAG}" release-artifacts/repodata.json release-artifacts/logo.png
               --title "ns8-okd ${RAW_TAG}"
               --notes-file release-artifacts/notes.md
             )
@@ -230,7 +264,7 @@ jobs:
             gh "${gh_args[@]}"
           fi
 
-      - name: Publish NS8 Software Repository (repodata.json) to gh-pages
+      - name: Publish NS8 Software Repository (repodata.json & logo.png) to gh-pages
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RAW_TAG: ${{ steps.meta.outputs.raw_tag }}
@@ -249,16 +283,17 @@ jobs:
             git checkout --orphan gh-pages
           fi
           cp ../release-artifacts/repodata.json ./repodata.json
+          cp ../release-artifacts/logo.png ./logo.png
           if [ -f ../ui/public/app-icon.svg ]; then
             cp ../ui/public/app-icon.svg ./okd-icon.svg
           fi
           touch .nojekyll
-          git add repodata.json .nojekyll
+          git add repodata.json logo.png .nojekyll
           if [ -f okd-icon.svg ]; then
             git add okd-icon.svg
           fi
           if ! git diff --cached --quiet; then
-            git commit -m "Publish NS8 repodata.json for ${RAW_TAG}"
+            git commit -m "Publish NS8 repodata.json and logo.png for ${RAW_TAG}"
             git push origin gh-pages
           else
             echo "gh-pages already up to date."

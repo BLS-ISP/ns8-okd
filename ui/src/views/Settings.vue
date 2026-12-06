@@ -261,7 +261,12 @@
 
 <script>
 import { mapState, mapMutations } from "vuex";
-import { TaskService, UtilService, PageTitleService } from "@nethserver/ns8-ui-lib";
+import {
+  QueryParamService,
+  TaskService,
+  UtilService,
+  PageTitleService,
+} from "@nethserver/ns8-ui-lib";
 import to from "@/utils/to";
 
 import Save20 from "@carbon/icons-vue/es/save/20";
@@ -275,12 +280,16 @@ export default {
   components: {
     BareMetalServer20,
   },
-  mixins: [TaskService, UtilService, PageTitleService],
+  mixins: [QueryParamService, TaskService, UtilService, PageTitleService],
   pageTitle() {
     return `${this.$t("settings.title")} - ${this.appName}`;
   },
   data() {
     return {
+      q: {
+        page: "settings",
+      },
+      urlCheckInterval: null,
       Save20,
       ArrowRight20,
       role: "server",
@@ -291,7 +300,7 @@ export default {
       letsEncrypt: true,
       http2https: true,
       userDomain: "",
-      adminGroup: "domain admins",
+      adminGroup: "Domain Admins",
       nfsEnabled: false,
       externalApiEnabled: false,
       serverModuleId: "",
@@ -328,6 +337,20 @@ export default {
       this.getConfiguration();
       this.listUserDomains();
     }
+  },
+  beforeRouteEnter(toRoute, fromRoute, next) {
+    next((vm) => {
+      vm.watchQueryData(vm);
+      if (vm.core) {
+        vm.urlCheckInterval = vm.initUrlBindingForApp(vm, vm.q.page);
+      }
+    });
+  },
+  beforeRouteLeave(toRoute, fromRoute, next) {
+    if (this.urlCheckInterval) {
+      clearInterval(this.urlCheckInterval);
+    }
+    next();
   },
   methods: {
     ...mapMutations(["setModuleConfigMetaInStore"]),
@@ -397,7 +420,7 @@ export default {
       this.http2https =
         typeof cfg.http2https === "boolean" ? cfg.http2https : true;
       this.userDomain = cfg.user_domain || "";
-      this.adminGroup = cfg.admin_group || "domain admins";
+      this.adminGroup = cfg.admin_group || "Domain Admins";
       this.nfsEnabled = Boolean(cfg.nfs_enabled);
       this.externalApiEnabled = Boolean(cfg.external_api_enabled);
       this.serverModuleId = cfg.server_module_id || "";
@@ -473,6 +496,12 @@ export default {
       } else if (!FQDN_REGEX.test(finalAppsDomain)) {
         this.error.apps_domain = this.$t("error.invalid_hostname");
         isValid = false;
+      } else if (
+        this.host &&
+        finalAppsDomain.toLowerCase() === this.host.toLowerCase()
+      ) {
+        this.error.apps_domain = this.$t("error.apps_domain_equals_host");
+        isValid = false;
       }
 
       if (this.userDomain && !this.adminGroup) {
@@ -513,7 +542,7 @@ export default {
         lets_encrypt: Boolean(this.letsEncrypt),
         http2https: Boolean(this.http2https),
         user_domain: this.userDomain || "",
-        admin_group: this.adminGroup || "domain admins",
+        admin_group: this.adminGroup || "Domain Admins",
         nfs_enabled: Boolean(this.nfsEnabled),
         external_api_enabled: Boolean(this.externalApiEnabled),
       };
@@ -582,11 +611,6 @@ export default {
         server_module_id: "",
       });
       this.successMessage = this.$t("settings.save_success");
-      this.createNotificationForApp({
-        title: this.$t("settings.save_success_title"),
-        description: this.$t("settings.save_success"),
-        type: "success",
-      });
       this.getConfiguration();
     },
   },

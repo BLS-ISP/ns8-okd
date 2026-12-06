@@ -9,7 +9,7 @@
           <span>{{ metadata.name || appName }}</span>
         </h2>
         <span class="status-pill status-pill--neutral">
-          {{ metadata.license || "GPL-3.0-or-later" }}
+          {{ metadata.upstream_name || "OKD / k3s" }}
         </span>
       </div>
 
@@ -21,7 +21,7 @@
       </div>
       <div class="key-value-row">
         <span class="key-label">{{ $t("about.license") }}</span>
-        <span class="key-value">{{ metadata.license || "GPL-3.0-or-later" }}</span>
+        <span class="key-value">GPL-3.0-or-later</span>
       </div>
       <div class="key-value-row">
         <span class="key-label">{{ $t("about.authors") }}</span>
@@ -67,7 +67,7 @@
 
 <script>
 import { mapState } from "vuex";
-import { PageTitleService } from "@nethserver/ns8-ui-lib";
+import { QueryParamService, PageTitleService } from "@nethserver/ns8-ui-lib";
 import Information20 from "@carbon/icons-vue/es/information/20";
 import Launch20 from "@carbon/icons-vue/es/launch/20";
 
@@ -76,26 +76,30 @@ export default {
   components: {
     Information20,
   },
-  mixins: [PageTitleService],
+  mixins: [QueryParamService, PageTitleService],
   pageTitle() {
     return `${this.$t("about.title")} - ${this.appName}`;
   },
   data() {
     return {
+      q: {
+        page: "about",
+      },
+      urlCheckInterval: null,
       Launch20,
       metadata: {
         name: "OKD",
+        upstream_name: "OKD / k3s",
         description: {},
         categories: [],
         authors: [],
         docs: {},
         source: "ghcr.io/bls-isp/okd",
-        license: "GPL-3.0-or-later",
       },
     };
   },
   computed: {
-    ...mapState(["appName", "moduleImage"]),
+    ...mapState(["appName", "moduleImage", "core"]),
     localizedDescription() {
       const desc = this.metadata.description || {};
       const locale = this.$i18n.locale || "en";
@@ -125,6 +129,20 @@ export default {
     } catch (err) {
       console.warn("Unable to load metadata.json:", err);
     }
+  },
+  beforeRouteEnter(toRoute, fromRoute, next) {
+    next((vm) => {
+      vm.watchQueryData(vm);
+      if (vm.core) {
+        vm.urlCheckInterval = vm.initUrlBindingForApp(vm, vm.q.page);
+      }
+    });
+  },
+  beforeRouteLeave(toRoute, fromRoute, next) {
+    if (this.urlCheckInterval) {
+      clearInterval(this.urlCheckInterval);
+    }
+    next();
   },
   methods: {
     openExternal(url) {

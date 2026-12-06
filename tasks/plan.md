@@ -13,7 +13,7 @@
 | Kubernetes Engine | `docker.io/rancher/k3s:v1.31.4-k3s1` | `K3S_IMAGE` |
 | OKD Web Console | `quay.io/openshift/origin-console:4.17` | `ORIGIN_CONSOLE_IMAGE` |
 | OIDC Identity Provider | `ghcr.io/dexidp/dex:v2.41.1` | `DEX_IMAGE` |
-| Shared Userspace NFS | `quay.io/nfs-ganesha/nfs-ganesha:v5.9` | `NFS_GANESHA_IMAGE` |
+| Shared Userspace NFS | `docker.io/izdock/nfs-ganesha:15.12-23` | `NFS_GANESHA_IMAGE` |
 
 ### OCI Packaging Labels (`build-images.sh` & `Dockerfile`)
 - `org.opencontainers.image.source="https://github.com/BLS-ISP/ns8-okd"`
@@ -23,7 +23,7 @@
 - `org.nethserver.rootfull=1`
 - `org.nethserver.max-per-node=1`
 - `org.nethserver.min-core=3.0.0`
-- `org.nethserver.tcp-ports-demand=5` (`CONSOLE`, `DEX`, `INGRESS_HTTP`, `NFS`, `RESERVED`)
+- `org.nethserver.tcp-ports-demand=5` (`CONSOLE`, `DEX`, `INGRESS_HTTP`, `NFS`, `INGRESS_HTTPS`)
 - `org.nethserver.authorizations="traefik@any:routeadm node:fwadm cluster:accountconsumer"`
 - Target Registry & NethForge Repository: `ghcr.io/bls-isp/okd` & `https://bls-isp.github.io/ns8-okd/`
 
@@ -41,9 +41,9 @@
 ## 2. Workstreams & Execution Phases
 
 ### Phase 1: Python Core Library & Templates (`imageroot/pypkg/okd/`, `imageroot/templates/`)
-- `okd/config.py`: secret/bcrypt generation, `k3s` server & agent YAML config builders, Dex OIDC (local + NS8 `ldapproxy` LDAP connector) config builder, NFS-Ganesha export config builder, Kubernetes auto-deploy manifest renderer (`ingress-nginx`, OLM `v0.29.0`, RBAC, optional `csi-driver-nfs` `v4.9.0` + `okd-nfs-rwx`), atomic file/YAML writers.
-- `okd/systemd.py`: rootfull systemd unit renderer (`${MODULE_ID}-k3s`, `dex`, `console`, `nfs`), readiness checks, enable/restart and clean teardown helpers.
-- `okd/traefik.py`: hostname validation and route builders for Console (`/`), Dex (`/dex`), and wildcard apps (`*.apps.<domain>`).
+- `okd/config.py`: secret/bcrypt generation (`state/secrets.env` `0600`), `k3s` server & agent YAML config builders (`flannel-backend: host-gw` on `wg0`), Dex OIDC (local + NS8 `ldapproxy` LDAP connector with `emailSuffix` fallback) config builder, NFS-Ganesha export config builder (`Bind_addr`), Kubernetes auto-deploy manifest renderer (`ingress-nginx` via ConfigMap `bind-address-ipv4: 127.0.0.1`, OLM `v0.46.0` via `alpine/k8s:1.31.4`, RBAC, optional `csi-driver-nfs` `v4.9.0` + `provisioner-secret` + `okd-nfs-rwx`), atomic file/YAML writers.
+- `okd/systemd.py`: rootfull systemd unit renderer (`${MODULE_ID}-k3s`, `dex`, `console`, `nfs`) with `--network=host`, `--cgroupns=host`, `/var/lib/kubelet:rshared`, `EnvironmentFile=-${STATE_DIR}/secrets.env`, readiness checks, enable/restart and clean teardown helpers.
+- `okd/traefik.py`: hostname validation, `set-route` builders for Console (`/`) and Dex (`/dex`, `lets_encrypt: false`), and managed Traefik v3 dynamic YAML writer/remover for wildcard `*.apps.<domain>` routes (`/home/<traefik_instance>/.config/state/configs/<module_id>-apps.yml`).
 - `okd/k8s.py`: `kubectl` wrappers for API readiness polling, cluster node inspection, graceful `drain` + `delete node`, and external `kubeconfig` generation.
 - `tests/unit/`: `pytest` suite achieving `>= 85%` coverage on `imageroot/pypkg/okd/`.
 
@@ -61,8 +61,8 @@
 ### Phase 4: Packaging, CI/CD, E2E Tests & Documentation
 - `.gitattributes`, `.gitignore`, `LICENSE` (GPL-3.0-or-later).
 - `build-images.sh` (multi-engine Buildah/Podman/Docker build with UI compilation, LF stripping, `chmod +x`, OCI/NS8 labels, `BUILDX_NO_DEFAULT_ATTESTATIONS=1`) & mirroring multi-stage `Dockerfile`.
-- `.github/workflows/build-and-test.yml` (pytest coverage gate, `py_compile`, `check_i18n.py`, `shellcheck`, LF/invariant check, UI lint/build, Docker image build + label verification + GHCR push to `ghcr.io/bls-isp/okd`).
-- `.github/workflows/release.yml` (semver tag release + `repodata.json` NS8 Software Repository metadata published to GitHub Release & `gh-pages` at `https://bls-isp.github.io/ns8-okd/`).
+- `.github/workflows/build-and-test.yml` (pytest coverage gate, `py_compile`, `check_i18n.py`, `shellcheck`, LF/invariant check, UI lint/build, real container smoke tests for Dex/origin-console/NFS-Ganesha/OLM, Docker image build + label verification + GHCR push to `ghcr.io/bls-isp/okd`).
+- `.github/workflows/release.yml` (semver tag release + version-merging `repodata.json` + `logo.png` NS8 Software Repository metadata published to GitHub Release & `gh-pages` at `https://bls-isp.github.io/ns8-okd/`).
 - `tests/e2e/10__okd.robot` (Robot Framework E2E suite).
 - `README.md` & `docs/user-guide.md`.
 

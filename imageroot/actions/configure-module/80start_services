@@ -11,7 +11,7 @@ if _PYPKG.is_dir():
 elif os.environ.get("AGENT_INSTALL_DIR"):
     sys.path.insert(0, str(Path(os.environ["AGENT_INSTALL_DIR"]) / "pypkg"))
 
-from okd.config import get_state_dir  # noqa: E402
+from okd.config import get_state_dir, read_secrets  # noqa: E402
 from okd.k8s import wait_for_api_ready  # noqa: E402
 from okd.systemd import (  # noqa: E402
     enable_and_restart_services,
@@ -25,11 +25,14 @@ def main() -> None:
     nfs_enabled = os.environ.get("OKD_NFS_ENABLED", "false").strip().lower() == "true"
     state_dir = get_state_dir(module_id)
 
+    merged_env = dict(os.environ)
+    merged_env.update(read_secrets(state_dir))
+
     render_unit_files(
         module_id=module_id,
         role=role,
         state_dir=state_dir,
-        env=dict(os.environ),
+        env=merged_env,
     )
 
     enable_and_restart_services(

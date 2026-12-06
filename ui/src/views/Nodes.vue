@@ -6,20 +6,22 @@
       </h1>
       <div class="actions-row">
         <NsButton
+          v-if="roleLoaded && role !== 'agent'"
           kind="ghost"
           size="field"
           :icon="Renew20"
-          :disabled="loading.nodes || loading.addingWorker || loading.removingWorker"
+          :disabled="loading.config || loading.nodes || loading.addingWorker || loading.removingWorker"
           @click="getClusterNodes"
         >
           {{ $t("common.refresh") }}
         </NsButton>
         <NsButton
-          v-if="role !== 'agent'"
+          v-if="roleLoaded && role !== 'agent'"
           kind="primary"
           size="field"
           :icon="Add20"
           :disabled="
+            loading.config ||
             loading.nodes ||
             loading.addingWorker ||
             loading.removingWorker ||
@@ -32,8 +34,13 @@
       </div>
     </div>
 
+    <!-- Loading role check before querying Control Plane actions -->
+    <div v-if="loading.config && !roleLoaded" class="ns-card mg-bottom-md">
+      <div class="helper-text">{{ $t("common.loading") }}</div>
+    </div>
+
     <!-- Agent info notice -->
-    <div v-if="role === 'agent'" class="ns-card mg-bottom-md">
+    <div v-else-if="role === 'agent'" class="ns-card mg-bottom-md">
       <NsInlineNotification
         kind="info"
         :title="$t('nodes.agent_only_notice_title')"
@@ -296,8 +303,13 @@
 </template>
 
 <script>
-import { mapState } from "vuex";
-import { TaskService, UtilService, PageTitleService } from "@nethserver/ns8-ui-lib";
+import { mapState, mapActions } from "vuex";
+import {
+  QueryParamService,
+  TaskService,
+  UtilService,
+  PageTitleService,
+} from "@nethserver/ns8-ui-lib";
 import to from "@/utils/to";
 
 import Add20 from "@carbon/icons-vue/es/add/20";
@@ -315,16 +327,21 @@ export default {
     CheckmarkFilled16,
     ErrorFilled16,
   },
-  mixins: [TaskService, UtilService, PageTitleService],
+  mixins: [QueryParamService, TaskService, UtilService, PageTitleService],
   pageTitle() {
     return `${this.$t("nodes.title")} - ${this.appName}`;
   },
   data() {
     return {
+      q: {
+        page: "nodes",
+      },
+      urlCheckInterval: null,
       Add20,
       TrashCan20,
       Renew20,
       ArrowRight20,
+      roleLoaded: false,
       nodes: [],
       availableNs8Nodes: [],
       isAddModalVisible: false,
@@ -334,6 +351,7 @@ export default {
       progressMessage: "",
       successMessage: "",
       loading: {
+        config: false,
         nodes: false,
         addingWorker: false,
         removingWorker: false,
@@ -358,11 +376,64 @@ export default {
     },
   },
   created() {
-    if (this.role !== "agent" && this.core && this.instanceName) {
-      this.getClusterNodes();
+    if (this.core && this.instanceName) {
+      this.loadRoleAndNodes();
+    } else {
+      this.roleLoaded = true;
     }
   },
+  beforeRouteEnter(toRoute, fromRoute, next) {
+    next((vm) => {
+      vm.watchQueryData(vm);
+      if (vm.core) {
+        vm.urlCheckInterval = vm.initUrlBindingForApp(vm, vm.q.page);
+      }
+    });
+  },
+  beforeRouteLeave(toRoute, fromRoute, next) {
+    if (this.urlCheckInterval) {
+      clearInterval(this.urlCheckInterval);
+    }
+    next();
+  },
   methods: {
+    ...mapActions(["setModuleConfigMetaInStore"]),
+    async loadRoleAndNodes() {
+      this.loading.config = true;
+      this.error.getClusterNodes = "";
+
+      const [err, cfgResult] = await to(
+        this.runModuleTask(
+          this.instanceName,
+          "get-configuration",
+          {},
+          this.$t("action.get-configuration"),
+          true
+        )
+      );
+
+      if (err) {
+        console.error("Error fetching module configuration:", err);
+        this.error.getClusterNodes = (err && err.message) || this.getErrorMessage(err);
+        this.roleLoaded = true;
+        this.loading.config = false;
+        return;
+      }
+
+      const cfg = (cfgResult && cfgResult.output) || {};
+      const detectedRole = cfg.role || "server";
+      this.setModuleConfigMetaInStore({
+        role: detectedRole,
+        configured: Boolean(cfg.configured),
+        server_module_id: cfg.server_module_id || "",
+      });
+      this.roleLoaded = true;
+      this.loading.config = false;
+
+      if (detectedRole !== "agent") {
+        await this.getClusterNodes();
+      }
+    },
     openControlPlane() {
       if (this.core && this.serverModuleId) {
         this.goToAppPage(this.serverModuleId, "nodes");
@@ -530,7 +601,7 @@ export default {
 
       if (err) {
         console.error("Error fetching cluster nodes:", err);
-        this.error.getClusterNodes = this.getErrorMessage(err);
+        this.error.getClusterNodes = (err && err.message) || this.getErrorMessage(err);
         this.createErrorNotificationForApp(
           err,
           this.$t("task.cannot_create_task", { action: "get-cluster-nodes" })
@@ -628,11 +699,6 @@ export default {
           module: newModuleId,
           node: targetNodeId,
         });
-        this.createNotificationForApp({
-          title: this.$t("nodes.worker_added_title"),
-          description: this.successMessage,
-          type: "success",
-        });
         await this.getClusterNodes();
       } catch (err) {
         console.error("Failed to add worker node:", err);
@@ -701,11 +767,6 @@ export default {
         this.nodeToRemove = null;
         this.successMessage = this.$t("nodes.worker_removed_success", {
           name: targetNode.name,
-        });
-        this.createNotificationForApp({
-          title: this.$t("nodes.worker_removed_title"),
-          description: this.successMessage,
-          type: "success",
         });
         await this.getClusterNodes();
       } catch (err) {

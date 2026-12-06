@@ -7,7 +7,9 @@ Wants=${MODULE_ID}-k3s.service ${MODULE_ID}-dex.service
 [Service]
 Type=notify
 NotifyAccess=all
+EnvironmentFile=-${STATE_DIR}/agent.env
 EnvironmentFile=${STATE_DIR}/environment
+EnvironmentFile=-${STATE_DIR}/secrets.env
 ExecStartPre=/bin/rm -f %t/${MODULE_ID}-console.pid %t/${MODULE_ID}-console.ctr-id
 ExecStartPre=-/usr/bin/podman rm -f --ignore ${MODULE_ID}-console
 ExecStartPre=/bin/bash -c 'for i in $(seq 1 90); do /usr/bin/podman exec ${MODULE_ID}-k3s k3s kubectl get --raw /readyz >/dev/null 2>&1 && exit 0; sleep 2; done; echo "Timed out waiting for k3s API readiness" >&2; exit 1'
@@ -19,23 +21,23 @@ ExecStart=/usr/bin/podman run \
     --replace \
     --name ${MODULE_ID}-console \
     --pull=missing \
-    --publish 127.0.0.1:${TCP_PORT_CONSOLE}:9000 \
-    -v ${STATE_DIR}/k3s/server/tls/server-ca.crt:/etc/console/k8s-ca.crt:ro,Z \
-    -v ${STATE_DIR}/dex/oidc-client-secret:/etc/console/oidc-client-secret:ro,Z \
-    ${ORIGIN_CONSOLE_IMAGE} \
+    --network=host \
+    --add-host=${OKD_HOST}:127.0.0.1 \
+    -v ${STATE_DIR}/console/oidc-client-secret:/etc/console/oidc-client-secret:ro,z \
+    ${CONSOLE_OIDC_CA_MOUNT}${ORIGIN_CONSOLE_IMAGE} \
     /opt/bridge/bin/bridge \
-    --listen=http://0.0.0.0:9000 \
+    --public-dir=/opt/bridge/static \
+    --listen=http://127.0.0.1:${TCP_PORT_CONSOLE} \
     --base-address=https://${OKD_HOST} \
     --branding=okd \
     --k8s-mode=off-cluster \
-    --k8s-mode-off-cluster-endpoint=https://${WG_IP}:6443 \
-    --k8s-mode-off-cluster-skip-verify-tls=false \
-    --ca-file=/etc/console/k8s-ca.crt \
+    --k8s-mode-off-cluster-endpoint=https://127.0.0.1:6443 \
+    --k8s-mode-off-cluster-skip-verify-tls=true \
     --user-auth=oidc \
     --user-auth-oidc-issuer-url=https://${OKD_HOST}/dex \
     --user-auth-oidc-client-id=okd-console \
     --user-auth-oidc-client-secret-file=/etc/console/oidc-client-secret \
-    --k8s-auth=oidc
+    --user-auth-oidc-token-scopes=email,groups,profile${CONSOLE_OIDC_CA_FLAG}
 ExecStop=/usr/bin/podman stop --ignore --cidfile %t/${MODULE_ID}-console.ctr-id -t 15
 ExecStopPost=/usr/bin/podman rm -f --ignore --cidfile %t/${MODULE_ID}-console.ctr-id
 Restart=on-failure

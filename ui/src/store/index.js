@@ -13,6 +13,8 @@ export default new Vuex.Store({
     role: "server",
     isConfigured: false,
     serverModuleId: "",
+    isAppSideMenuShown: false,
+    firstLoadComplete: false,
   },
   mutations: {
     setInstanceNameInStore(state, instanceName) {
@@ -39,6 +41,35 @@ export default new Vuex.Store({
       if (typeof payload.server_module_id === "string") {
         state.serverModuleId = payload.server_module_id;
       }
+    },
+    setAppSideMenuShownInStore(state, isShown) {
+      state.isAppSideMenuShown = Boolean(isShown);
+    },
+    setFirstLoadCompleteInStore(state, isComplete) {
+      state.firstLoadComplete = Boolean(isComplete);
+    },
+  },
+  actions: {
+    setInstanceNameInStore({ commit }, instanceName) {
+      commit("setInstanceNameInStore", instanceName);
+    },
+    setInstanceLabelInStore({ commit }, instanceLabel) {
+      commit("setInstanceLabelInStore", instanceLabel);
+    },
+    setCoreInStore({ commit }, core) {
+      commit("setCoreInStore", core);
+    },
+    setModuleImageInStore({ commit }, moduleImage) {
+      commit("setModuleImageInStore", moduleImage);
+    },
+    setModuleConfigMetaInStore({ commit }, payload) {
+      commit("setModuleConfigMetaInStore", payload);
+    },
+    setAppSideMenuShownInStore({ commit }, isShown) {
+      commit("setAppSideMenuShownInStore", isShown);
+    },
+    setFirstLoadCompleteInStore({ commit }, isComplete) {
+      commit("setFirstLoadCompleteInStore", isComplete);
     },
   },
 });

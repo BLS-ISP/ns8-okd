@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
 import subprocess
@@ -27,23 +28,40 @@ def _decode(value: bytes | str | None) -> str:
 
 def _detect_wg_ip(node_id: str) -> str:
     try:
-        rdb = agent.redis_connect()
+        rdb = agent.redis_connect(use_replica=True)
         raw_ip = _decode(rdb.hget(f"node/{node_id}/vpn", "ip_address"))
         if raw_ip:
-            return raw_ip.split("/", 1)[0]
+            cand = raw_ip.split("/", 1)[0].strip()
+            addr = ipaddress.ip_address(cand)
+            if addr.version == 4 and not addr.is_loopback:
+                return cand
     except Exception as exc:
         print(f"Warning: could not read WireGuard IP from Redis: {exc}", file=sys.stderr)
+
+    try:
+        cp = subprocess.run(
+            ["ip", "-4", "-j", "addr", "show", "wg0"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if cp.returncode == 0 and cp.stdout.strip():
+            ifaces = json.loads(cp.stdout)
+            for iface in ifaces if isinstance(ifaces, list) else []:
+                for ai in iface.get("addr_info", []) if isinstance(iface, dict) else []:
+                    cand = str(ai.get("local") or "").strip()
+                    if not cand:
+                        continue
+                    addr = ipaddress.ip_address(cand)
+                    if addr.version == 4 and not addr.is_loopback:
+                        return cand
+    except (OSError, ValueError, json.JSONDecodeError):
+        pass
+
     return os.environ.get("WG_IP", "").strip()
 
 
-def _as_bool(env: dict[str, str], key: str, default: bool = False) -> bool:
-    raw = env.get(key)
-    if raw is None:
-        return default
-    return raw.strip().lower() in ("1", "true", "yes", "on")
-
-
-def _load_state_env(state_dir: Path, overrides: dict[str, str] | None = None) -> dict[str, str]:
+def _load_state_env(state_dir: Path) -> dict[str, str]:
     merged = dict(os.environ)
     env_file = state_dir / "environment"
     if env_file.is_file():
@@ -53,8 +71,6 @@ def _load_state_env(state_dir: Path, overrides: dict[str, str] | None = None) ->
                 continue
             key, val = line.split("=", 1)
             merged[key.strip()] = val.strip().strip('"').strip("'")
-    if overrides:
-        merged.update(overrides)
     return merged
 
 
@@ -65,49 +81,23 @@ def main() -> None:
 
     wg_ip = _detect_wg_ip(node_id)
     env = _load_state_env(state_dir)
-
     role = env.get("OKD_ROLE", "server").strip().lower()
-    configured = _as_bool(env, "OKD_CONFIGURED", False)
-    host = env.get("OKD_HOST", "").strip().lower()
 
-    overrides: dict[str, str] = {"WG_IP": wg_ip}
+    # Cloned instances MUST NOT collide with the source instance's Traefik
+    # hostname, firewall port 6443, or Kubernetes node name. Mark unconfigured
+    # so the administrator assigns a fresh hostname / worker join configuration.
     agent.set_env("WG_IP", wg_ip)
+    agent.set_env("OKD_CONFIGURED", "false")
+
     if role == "server":
-        server_url = f"https://{wg_ip}:6443" if wg_ip else (f"https://{host}:6443" if host else "")
+        agent.set_env("OKD_HOST", "")
+        agent.set_env("OKD_APPS_DOMAIN", "")
+        agent.set_env("OKD_EXTERNAL_API_ENABLED", "false")
+        agent.set_env("OKD_OIDC_CA_FILE", "")
         agent.set_env("OKD_SERVER_MODULE_ID", module_id)
-        agent.set_env("OKD_SERVER_URL", server_url)
-        overrides["OKD_SERVER_MODULE_ID"] = module_id
-        overrides["OKD_SERVER_URL"] = server_url
+        agent.set_env("OKD_SERVER_URL", f"https://{wg_ip}:6443" if wg_ip else "")
+
     agent.dump_env()
-
-    if not configured or role != "server" or not host:
-        return
-
-    payload = {
-        "role": "server",
-        "host": host,
-        "apps_domain": env.get("OKD_APPS_DOMAIN", "").strip().lower() or f"apps.{host}",
-        "lets_encrypt": _as_bool(env, "OKD_LETS_ENCRYPT", True),
-        "http2https": _as_bool(env, "OKD_HTTP2HTTPS", True),
-        "user_domain": env.get("OKD_USER_DOMAIN", "").strip(),
-        "admin_group": env.get("OKD_ADMIN_GROUP", "domain admins").strip(),
-        "nfs_enabled": _as_bool(env, "OKD_NFS_ENABLED", False),
-        "external_api_enabled": _as_bool(env, "OKD_EXTERNAL_API_ENABLED", False),
-    }
-
-    configure_dir = Path(__file__).resolve().parents[1] / "configure-module"
-    payload_json = json.dumps(payload)
-
-    for step in ("20configure", "30traefik", "40firewall", "80start_services"):
-        step_path = configure_dir / step
-        step_env = _load_state_env(state_dir, overrides=overrides)
-        subprocess.run(
-            [sys.executable, str(step_path)],
-            input=payload_json if step == "20configure" else "",
-            text=True,
-            env=step_env,
-            check=True,
-        )
 
 
 if __name__ == "__main__":

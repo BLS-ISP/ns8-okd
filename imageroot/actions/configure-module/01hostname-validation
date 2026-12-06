@@ -5,6 +5,7 @@ import json
 import os
 import sys
 from pathlib import Path
+from typing import Any
 
 _PYPKG = Path(__file__).resolve().parents[2] / "pypkg"
 if _PYPKG.is_dir():
@@ -22,8 +23,16 @@ def _fail(errors: list[dict[str, str]]) -> None:
     sys.exit(2)
 
 
+def _read_stdin_json() -> dict[str, Any]:
+    raw = sys.stdin.read().strip()
+    if not raw:
+        return {}
+    parsed = json.loads(raw)
+    return parsed if isinstance(parsed, dict) else {}
+
+
 def main() -> None:
-    request = json.load(sys.stdin)
+    request = _read_stdin_json()
     role = str(request.get("role") or os.environ.get("OKD_ROLE", "server")).strip().lower()
 
     if role not in ("server", "agent"):
@@ -65,7 +74,7 @@ def main() -> None:
         return
 
     # role == "server"
-    host = str(request.get("host") or "").strip().lower()
+    host = str(request.get("host") or "").strip().lower().rstrip(".")
     host_err = validate_hostname(host)
     if host_err:
         _fail(
@@ -79,7 +88,7 @@ def main() -> None:
             ]
         )
 
-    apps_domain_raw = str(request.get("apps_domain") or "").strip().lower()
+    apps_domain_raw = str(request.get("apps_domain") or "").strip().lower().rstrip(".")
     apps_domain = apps_domain_raw or f"apps.{host}"
     apps_err = validate_hostname(apps_domain)
     if apps_err:
@@ -94,18 +103,39 @@ def main() -> None:
             ]
         )
 
-    prev_host = os.environ.get("OKD_HOST", "").strip().lower()
-    if host != prev_host and agent.http_route_in_use(domain=host):
+    if apps_domain == host:
         _fail(
             [
                 {
-                    "field": "host",
-                    "parameter": "host",
-                    "value": host,
-                    "error": "host_in_use",
+                    "field": "apps_domain",
+                    "parameter": "apps_domain",
+                    "value": apps_domain,
+                    "error": "apps_domain_equals_host",
                 }
             ]
         )
+
+    prev_host = os.environ.get("OKD_HOST", "").strip().lower().rstrip(".")
+    if host != prev_host:
+        in_use = False
+        try:
+            in_use = bool(agent.http_route_in_use(domain=host))
+        except Exception as exc:
+            print(
+                f"Warning: could not query Traefik route collision for {host!r}: {exc}",
+                file=sys.stderr,
+            )
+        if in_use:
+            _fail(
+                [
+                    {
+                        "field": "host",
+                        "parameter": "host",
+                        "value": host,
+                        "error": "host_in_use",
+                    }
+                ]
+            )
 
 
 if __name__ == "__main__":

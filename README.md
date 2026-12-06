@@ -10,7 +10,7 @@
 ## Features
 
 - **1-Click Single-Node & Multi-Node Cluster:** Start on a single NS8 node (`server` role) and expand to additional NS8 cluster nodes (`agent` role) with one click in the NS8 UI over the existing NS8 WireGuard mesh (`wg0`).
-- **Authentic OKD Web Console:** Runs `quay.io/openshift/origin-console:4.17` backed by `k3s` (`v1.31.4-k3s1`) and OLM (`v0.29.0`) / OperatorHub.
+- **Authentic OKD Web Console:** Runs `quay.io/openshift/origin-console:4.17` backed by `k3s` (`v1.31.4-k3s1`) and OLM (`v0.46.0`) / OperatorHub.
 - **Native NS8 Traefik Integration:** Zero port 80/443 conflicts.
   - `https://<console-host>/` → OKD Web Console (automatic Let's Encrypt)
   - `https://<console-host>/dex` → Dex OIDC Identity Provider
@@ -39,7 +39,7 @@ Internet / LAN (80 / 443)
 │   │    └─ CoreDNS, local-path, ingress-nginx, OLM, csi-driver-nfs  │
 │   ├─ okd1-dex.service      (dexidp/dex:v2.41.1 -> local/ldapproxy) │
 │   ├─ okd1-console.service  (openshift/origin-console:4.17)         │
-│   └─ okd1-nfs.service      (optional nfs-ganesha:v5.9 on wg0)      │
+│   └─ okd1-nfs.service      (optional izdock/nfs-ganesha:15.12-23)  │
 └─────────────────────────────┬──────────────────────────────────────┘
                               │ NS8 WireGuard Mesh (wg0)
               ┌───────────────┴───────────────┐
@@ -57,7 +57,7 @@ Internet / LAN (80 / 443)
 | Kubernetes Engine | `docker.io/rancher/k3s:v1.31.4-k3s1` | `K3S_IMAGE` |
 | OKD Web Console | `quay.io/openshift/origin-console:4.17` | `ORIGIN_CONSOLE_IMAGE` |
 | OIDC Provider | `ghcr.io/dexidp/dex:v2.41.1` | `DEX_IMAGE` |
-| Shared NFS (optional) | `quay.io/nfs-ganesha/nfs-ganesha:v5.9` | `NFS_GANESHA_IMAGE` |
+| Shared NFS (optional) | `docker.io/izdock/nfs-ganesha:15.12-23` | `NFS_GANESHA_IMAGE` |
 
 ---
 

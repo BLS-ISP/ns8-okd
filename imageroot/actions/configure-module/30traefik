@@ -14,9 +14,9 @@ elif os.environ.get("AGENT_INSTALL_DIR"):
 import agent  # noqa: E402
 import agent.tasks  # noqa: E402
 from okd.traefik import (  # noqa: E402
-    build_apps_wildcard_route,
     build_console_route,
     build_dex_route,
+    write_apps_dynamic_config,
 )
 
 
@@ -30,7 +30,7 @@ def _resolve_traefik_agent_id() -> str:
         except Exception:
             pass
     node_id = os.environ.get("NODE_ID", "1")
-    rdb = agent.redis_connect()
+    rdb = agent.redis_connect(use_replica=True)
     raw = rdb.get(f"node/{node_id}/default_instance/traefik")
     if isinstance(raw, bytes):
         raw = raw.decode("utf-8")
@@ -46,8 +46,10 @@ def main() -> None:
         return
 
     module_id = os.environ["MODULE_ID"]
-    host = os.environ["OKD_HOST"].strip().lower()
-    apps_domain = (os.environ.get("OKD_APPS_DOMAIN") or "").strip().lower() or f"apps.{host}"
+    host = os.environ["OKD_HOST"].strip().lower().rstrip(".")
+    apps_domain = (
+        (os.environ.get("OKD_APPS_DOMAIN") or "").strip().lower().rstrip(".") or f"apps.{host}"
+    )
     lets_encrypt = os.environ.get("OKD_LETS_ENCRYPT", "true").strip().lower() == "true"
     http2https = os.environ.get("OKD_HTTP2HTTPS", "true").strip().lower() == "true"
 
@@ -56,7 +58,9 @@ def main() -> None:
     ingress_port = int(os.environ["TCP_PORT_INGRESS_HTTP"])
 
     traefik_id = _resolve_traefik_agent_id()
+    traefik_inst = traefik_id.removeprefix("module/").strip()
 
+    # Register console (owns ACME for host) and dex (lets_encrypt=False) via ns8-traefik set-route
     routes = [
         build_console_route(
             module_id=module_id,
@@ -69,13 +73,7 @@ def main() -> None:
             module_id=module_id,
             host=host,
             dex_port=dex_port,
-            lets_encrypt=lets_encrypt,
-            http2https=http2https,
-        ),
-        build_apps_wildcard_route(
-            module_id=module_id,
-            apps_domain=apps_domain,
-            ingress_port=ingress_port,
+            lets_encrypt=False,
             http2https=http2https,
         ),
     ]
@@ -90,6 +88,16 @@ def main() -> None:
             response["exit_code"] == 0,
             f"Traefik set-route failed for {route_data.get('instance')}: {response}",
         )
+
+    # Write managed Traefik v3 dynamic YAML for wildcard *.apps_domain
+    # (ns8-traefik set-route validates host as strict FQDN and rejects HostRegexp)
+    write_apps_dynamic_config(
+        traefik_instance=traefik_inst,
+        module_id=module_id,
+        apps_domain=apps_domain,
+        ingress_http_port=ingress_port,
+        http2https=http2https,
+    )
 
 
 if __name__ == "__main__":

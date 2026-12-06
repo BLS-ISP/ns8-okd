@@ -1,0 +1,109 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "configure-module input",
+  "description": "Configure an NS8 OKD module instance as either a Control Plane (server) or a Kubernetes Worker (agent)",
+  "type": "object",
+  "properties": {
+    "role": {
+      "type": "string",
+      "title": "Node role",
+      "description": "Cluster role for this OKD module instance",
+      "enum": [
+        "server",
+        "agent"
+      ],
+      "default": "server"
+    },
+    "host": {
+      "type": "string",
+      "title": "OKD Web Console FQDN",
+      "description": "Fully qualified domain name for the OKD Web Console and Dex OIDC endpoint"
+    },
+    "apps_domain": {
+      "type": "string",
+      "title": "Wildcard apps base domain",
+      "description": "Base domain for cluster Ingress routes (*.apps_domain); defaults to apps.<host>",
+      "default": ""
+    },
+    "lets_encrypt": {
+      "type": "boolean",
+      "title": "Let's Encrypt certificate",
+      "description": "Request an automatic Let's Encrypt certificate for the OKD Web Console host",
+      "default": true
+    },
+    "http2https": {
+      "type": "boolean",
+      "title": "HTTP to HTTPS redirect",
+      "description": "Redirect HTTP traffic to HTTPS",
+      "default": true
+    },
+    "user_domain": {
+      "type": "string",
+      "title": "NS8 user domain",
+      "description": "Optional NS8 Samba AD or OpenLDAP domain for Dex OIDC login (empty for local admin only)",
+      "default": ""
+    },
+    "admin_group": {
+      "type": "string",
+      "title": "Cluster admin group",
+      "description": "Directory group mapped to Kubernetes cluster-admin when user_domain is enabled",
+      "default": "Domain Admins"
+    },
+    "nfs_enabled": {
+      "type": "boolean",
+      "title": "Enable shared NFS RWX storage",
+      "description": "Run userspace NFS-Ganesha and deploy csi-driver-nfs (StorageClass okd-nfs-rwx)",
+      "default": false
+    },
+    "external_api_enabled": {
+      "type": "boolean",
+      "title": "Expose Kubernetes API port 6443",
+      "description": "Open TCP port 6443 on the NS8 host public firewall for external kubectl access",
+      "default": false
+    },
+    "server_module_id": {
+      "type": "string",
+      "title": "Control plane module ID",
+      "description": "NS8 module ID of the OKD control plane instance (agent role)",
+      "default": ""
+    },
+    "server_url": {
+      "type": "string",
+      "title": "Control plane API URL",
+      "description": "WireGuard HTTPS URL of the k3s control plane API server (agent role)"
+    },
+    "join_token": {
+      "type": "string",
+      "title": "Cluster join token",
+      "description": "k3s cluster join token from the control plane instance (agent role)"
+    },
+    "node_name": {
+      "type": "string",
+      "title": "Kubernetes worker node name",
+      "description": "Optional explicit Kubernetes node name override (agent role)",
+      "default": ""
+    }
+  },
+  "if": {
+    "properties": {
+      "role": {
+        "const": "agent"
+      }
+    },
+    "required": [
+      "role"
+    ]
+  },
+  "then": {
+    "required": [
+      "server_url",
+      "join_token"
+    ]
+  },
+  "else": {
+    "required": [
+      "host"
+    ]
+  },
+  "additionalProperties": false
+}

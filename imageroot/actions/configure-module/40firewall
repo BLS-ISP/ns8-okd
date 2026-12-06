@@ -12,7 +12,6 @@ elif os.environ.get("AGENT_INSTALL_DIR"):
     sys.path.insert(0, str(Path(os.environ["AGENT_INSTALL_DIR"]) / "pypkg"))
 
 import agent  # noqa: E402
-import agent.tasks  # noqa: E402
 
 
 def main() -> None:
@@ -21,39 +20,23 @@ def main() -> None:
         return
 
     module_id = os.environ["MODULE_ID"]
-    node_id = os.environ.get("NODE_ID", "1")
     external_api_enabled = (
         os.environ.get("OKD_EXTERNAL_API_ENABLED", "false").strip().lower() == "true"
     )
-
     service_name = f"{module_id}-k8s-api"
-    node_agent_id = f"node/{node_id}"
 
     if external_api_enabled:
-        response = agent.tasks.run(
-            agent_id=node_agent_id,
-            action="add-service",
-            data={
-                "service": service_name,
-                "tcp_ports": ["6443"],
-                "udp_ports": [],
-            },
-        )
-        agent.assert_exp(
-            response["exit_code"] == 0,
-            f"Failed to open TCP 6443 via node firewall ({node_agent_id}): {response}",
+        agent.add_public_service(
+            service_name,
+            ["6443/tcp"],
+            replace_ports=True,
         )
     else:
-        response = agent.tasks.run(
-            agent_id=node_agent_id,
-            action="remove-service",
-            data={
-                "service": service_name,
-            },
-        )
-        if response.get("exit_code", 0) != 0:
+        try:
+            agent.remove_public_service(service_name)
+        except Exception as exc:
             print(
-                f"Notice: firewall remove-service for {service_name} returned exit_code={response.get('exit_code')} (service may not exist).",
+                f"Notice: firewall remove_public_service for {service_name} skipped: {exc}",
                 file=sys.stderr,
             )
 

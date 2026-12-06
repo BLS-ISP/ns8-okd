@@ -1,11 +1,11 @@
-# Managed by ns8-okd — Operator Lifecycle Manager (OLM) v0.29.0
+# Managed by ns8-okd — Operator Lifecycle Manager (OLM) v0.46.0
 apiVersion: v1
 kind: Namespace
 metadata:
   name: olm
   labels:
     app.kubernetes.io/managed-by: ns8-okd
-    olm.operatorframework.io/version: v0.29.0
+    olm.operatorframework.io/version: v0.46.0
 ---
 apiVersion: v1
 kind: Namespace
@@ -36,11 +36,11 @@ subjects:
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: ns8-okd-olm-install-v0-29-0
+  name: ns8-okd-olm-install-v0-46-0
   namespace: olm
   labels:
     app.kubernetes.io/name: olm-installer
-    app.kubernetes.io/version: v0.29.0
+    app.kubernetes.io/version: v0.46.0
 spec:
   backoffLimit: 5
   ttlSecondsAfterFinished: 600
@@ -50,14 +50,14 @@ spec:
       restartPolicy: OnFailure
       containers:
         - name: install-olm
-          image: docker.io/rancher/kubectl:v1.31.4
+          image: docker.io/alpine/k8s:1.31.4
           imagePullPolicy: IfNotPresent
           command:
             - /bin/sh
             - -eu
             - -c
             - |
-              OLM_VERSION="v0.29.0"
+              OLM_VERSION="v0.46.0"
               BASE_URL="https://github.com/operator-framework/operator-lifecycle-manager/releases/download/$${OLM_VERSION}"
               kubectl apply --server-side -f "$${BASE_URL}/crds.yaml"
               kubectl wait --for=condition=Established --timeout=120s crd/clusterserviceversions.operators.coreos.com

@@ -1,0 +1,19 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "drain-node input",
+  "description": "Drain workloads from and remove a Kubernetes worker node from the OKD cluster",
+  "type": "object",
+  "required": [
+    "node_name"
+  ],
+  "properties": {
+    "node_name": {
+      "type": "string",
+      "title": "Kubernetes node name",
+      "description": "Name of the Kubernetes worker node to drain and delete",
+      "minLength": 1,
+      "maxLength": 253
+    }
+  },
+  "additionalProperties": false
+}

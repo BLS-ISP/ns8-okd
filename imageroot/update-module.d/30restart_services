@@ -1,0 +1,115 @@
+#!/usr/bin/env python3
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+
+_PYPKG = Path(__file__).resolve().parents[1] / "pypkg"
+if _PYPKG.is_dir():
+    sys.path.insert(0, str(_PYPKG))
+elif os.environ.get("AGENT_INSTALL_DIR"):
+    sys.path.insert(0, str(Path(os.environ["AGENT_INSTALL_DIR"]) / "pypkg"))
+
+from okd.config import (  # noqa: E402
+    SECRETS_KEYS,
+    get_state_dir,
+    read_secrets,
+    write_secrets,
+)
+from okd.systemd import (  # noqa: E402
+    enable_and_restart_services,
+    render_unit_files,
+)
+
+
+def _parse_env_file(path: Path) -> dict[str, str]:
+    parsed: dict[str, str] = {}
+    if not path.is_file():
+        return parsed
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, val = line.split("=", 1)
+        parsed[key.strip()] = val.strip().strip('"').strip("'")
+    return parsed
+
+
+def _migrate_legacy_secrets(state_dir: Path) -> None:
+    """Migrate v1.0.0 secrets from state/environment (+ Redis) into secrets.env."""
+    env_vars = _parse_env_file(state_dir / "environment")
+    found_keys = [key for key in SECRETS_KEYS if key in env_vars]
+    if not found_keys:
+        return
+
+    existing_secrets = read_secrets(state_dir)
+    updated = False
+    for key in found_keys:
+        val = env_vars[key]
+        if val and not existing_secrets.get(key):
+            existing_secrets[key] = val
+            updated = True
+
+    if updated or not (state_dir / "secrets.env").is_file():
+        write_secrets(state_dir, existing_secrets)
+
+    try:
+        import agent
+
+        munset = getattr(agent, "munset_env", None)
+        if callable(munset):
+            munset(found_keys)
+        else:
+            for key in found_keys:
+                agent.unset_env(key)
+        agent.dump_env()
+    except Exception as exc:
+        print(
+            f"Warning: could not unset legacy secrets from agent environment: {exc}",
+            file=sys.stderr,
+        )
+
+
+def main() -> None:
+    module_id = os.environ.get("MODULE_ID", "").strip()
+    if not module_id:
+        return
+
+    state_dir = get_state_dir(module_id)
+
+    # Always migrate legacy v1.0.0 secrets out of state/environment & Redis
+    # before checking configured status so unconfigured upgrades are clean too.
+    _migrate_legacy_secrets(state_dir)
+
+    # Merge state/environment, state/agent.env, process environment (fresh
+    # *_IMAGE vars), and secrets.env.
+    merged_env: dict[str, str] = {}
+    merged_env.update(_parse_env_file(state_dir / "environment"))
+    merged_env.update(_parse_env_file(state_dir / "agent.env"))
+    merged_env.update(os.environ)
+    merged_env.update(read_secrets(state_dir))
+
+    configured = merged_env.get("OKD_CONFIGURED", "false").strip().lower() == "true"
+    if not configured:
+        return
+
+    role = merged_env.get("OKD_ROLE", "server").strip().lower()
+    nfs_enabled = merged_env.get("OKD_NFS_ENABLED", "false").strip().lower() == "true"
+
+    render_unit_files(
+        module_id=module_id,
+        role=role,
+        state_dir=state_dir,
+        env=merged_env,
+    )
+
+    enable_and_restart_services(
+        module_id=module_id,
+        role=role,
+        nfs_enabled=nfs_enabled,
+    )
+
+
+if __name__ == "__main__":
+    main()
