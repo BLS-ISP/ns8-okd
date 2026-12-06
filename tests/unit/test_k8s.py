@@ -261,3 +261,116 @@ class TestBuildExternalKubeconfig:
             k8s.build_external_kubeconfig("apiVersion: v1\nkind: Config\n", "okd.example.com")
         with pytest.raises(ValueError):
             k8s.build_external_kubeconfig("clusters: []\n", "")
+
+
+class TestReconcileFailedBootstrapWorkloads:
+    def test_reconciles_olm_metrics_server_and_ingress_helm_job(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        calls: list[list[str]] = []
+
+        olm_jobs_json = json.dumps(
+            {
+                "items": [
+                    {
+                        "metadata": {"name": "ns8-okd-olm-install-v0-46-0"},
+                        "status": {
+                            "conditions": [{"type": "Failed", "status": "True"}],
+                        },
+                    }
+                ]
+            }
+        )
+        ks_pods_json = json.dumps(
+            {
+                "items": [
+                    {
+                        "metadata": {"name": "metrics-server-abc12"},
+                        "status": {
+                            "containerStatuses": [
+                                {"state": {"waiting": {"reason": "CrashLoopBackOff"}}}
+                            ]
+                        },
+                    },
+                    {
+                        "metadata": {"name": "helm-install-ingress-nginx-xyz99"},
+                        "status": {
+                            "containerStatuses": [
+                                {"state": {"terminated": {"exitCode": 1, "reason": "Error"}}}
+                            ]
+                        },
+                    },
+                ]
+            }
+        )
+        ks_jobs_json = json.dumps(
+            {
+                "items": [
+                    {
+                        "metadata": {"name": "helm-install-ingress-nginx"},
+                        "status": {"conditions": []},
+                    }
+                ]
+            }
+        )
+
+        def fake_run(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+            calls.append(cmd)
+            args = cmd[4:]  # after podman exec okd1-k3s kubectl
+            if args == ["-n", "olm", "get", "jobs", "-o", "json"]:
+                return subprocess.CompletedProcess(cmd, 0, olm_jobs_json, "")
+            if args == ["-n", "kube-system", "get", "pods", "-o", "json"]:
+                return subprocess.CompletedProcess(cmd, 0, ks_pods_json, "")
+            if args == ["-n", "kube-system", "logs", "metrics-server-abc12", "--tail=30"]:
+                return subprocess.CompletedProcess(
+                    cmd, 0, "", "error reading /tmp/apiserver.key: EOF\n"
+                )
+            if args == ["-n", "kube-system", "get", "jobs", "-o", "json"]:
+                return subprocess.CompletedProcess(cmd, 0, ks_jobs_json, "")
+            return subprocess.CompletedProcess(cmd, 0, "ok\n", "")
+
+        monkeypatch.setattr(subprocess, "run", fake_run)
+
+        result = k8s.reconcile_failed_bootstrap_workloads("okd1")
+        assert result == {
+            "deleted_jobs": [
+                "olm/ns8-okd-olm-install-v0-46-0",
+                "kube-system/helm-install-ingress-nginx",
+            ],
+            "deleted_pods": [
+                "kube-system/metrics-server-abc12",
+            ],
+        }
+        assert [
+            "podman",
+            "exec",
+            "okd1-k3s",
+            "kubectl",
+            "apply",
+            "-f",
+            "/var/lib/rancher/k3s/server/manifests/20-olm.yaml",
+        ] in calls
+
+    def test_leaves_healthy_workloads_untouched_and_survives_errors(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        def fake_healthy(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+            return subprocess.CompletedProcess(cmd, 0, '{"items": []}', "")
+
+        monkeypatch.setattr(subprocess, "run", fake_healthy)
+        assert k8s.reconcile_failed_bootstrap_workloads("okd1") == {
+            "deleted_jobs": [],
+            "deleted_pods": [],
+        }
+
+        # Never raises on subprocess/OS errors
+        def fake_err(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+            raise OSError("podman missing")
+
+        monkeypatch.setattr(subprocess, "run", fake_err)
+        assert k8s.reconcile_failed_bootstrap_workloads("okd1") == {
+            "deleted_jobs": [],
+            "deleted_pods": [],
+        }

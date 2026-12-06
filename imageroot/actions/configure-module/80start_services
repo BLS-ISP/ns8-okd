@@ -12,7 +12,10 @@ elif os.environ.get("AGENT_INSTALL_DIR"):
     sys.path.insert(0, str(Path(os.environ["AGENT_INSTALL_DIR"]) / "pypkg"))
 
 from okd.config import get_state_dir, read_secrets  # noqa: E402
-from okd.k8s import wait_for_api_ready  # noqa: E402
+from okd.k8s import (  # noqa: E402
+    reconcile_failed_bootstrap_workloads,
+    wait_for_api_ready,
+)
 from okd.systemd import (  # noqa: E402
     enable_and_restart_services,
     render_unit_files,
@@ -52,6 +55,19 @@ def main() -> None:
                 file=sys.stderr,
             )
             sys.exit(1)
+
+        try:
+            reconciled = reconcile_failed_bootstrap_workloads(module_id)
+            if reconciled.get("deleted_jobs") or reconciled.get("deleted_pods"):
+                print(
+                    f"Self-healed bootstrap workloads for {module_id}: {reconciled}",
+                    file=sys.stderr,
+                )
+        except Exception as exc:
+            print(
+                f"Notice: bootstrap workload reconciliation skipped for {module_id}: {exc}",
+                file=sys.stderr,
+            )
 
 
 if __name__ == "__main__":

@@ -294,3 +294,143 @@ def build_external_kubeconfig(
     parsed["current-context"] = target_name
 
     return dump_yaml(parsed)
+
+
+def _run_kubectl_best_effort(
+    module_id: str,
+    *args: str,
+    timeout: int = 20,
+) -> subprocess.CompletedProcess[str] | None:
+    try:
+        return subprocess.run(
+            _kubectl_cmd(module_id, *args),
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+    except (subprocess.SubprocessError, OSError):
+        return None
+
+
+def _is_job_failed(job: dict[str, Any]) -> bool:
+    status = job.get("status") or {}
+    for cond in status.get("conditions") or []:
+        if cond.get("type") == "Failed" and cond.get("status") == "True":
+            return True
+    return False
+
+
+def _is_pod_crashing(pod: dict[str, Any]) -> bool:
+    status = pod.get("status") or {}
+    for cs in status.get("containerStatuses") or []:
+        state = cs.get("state") or {}
+        waiting = state.get("waiting") or {}
+        if waiting.get("reason") in {"CrashLoopBackOff", "Error"}:
+            return True
+        terminated = state.get("terminated") or {}
+        if terminated.get("reason") == "Error" or (
+            isinstance(terminated.get("exitCode"), int) and terminated["exitCode"] != 0
+        ):
+            return True
+    return status.get("phase") == "Failed"
+
+
+def reconcile_failed_bootstrap_workloads(module_id: str) -> dict[str, list[str]]:
+    """Best-effort self-healing for wedged k3s bootstrap Jobs and Pods.
+
+    Recovers three known failure states that can linger after an interrupted
+    startup or prior firewalld/DNS outage:
+    1. Failed ``olm/ns8-okd-olm-install-*`` Jobs -> deletes and re-applies ``20-olm.yaml``.
+    2. ``kube-system/metrics-server-*`` Pods crashlooping on corrupted ``/tmp/apiserver.key``
+       -> deletes Pod so its Deployment recreates a clean emptyDir.
+    3. Failed/crashlooping ``kube-system/helm-install-ingress-nginx`` Job -> deletes Job
+       so k3s Helm Controller immediately retries.
+    """
+    deleted_jobs: list[str] = []
+    deleted_pods: list[str] = []
+
+    # (a) Failed OLM install jobs in namespace 'olm'
+    olm_proc = _run_kubectl_best_effort(module_id, "-n", "olm", "get", "jobs", "-o", "json")
+    if olm_proc is not None and olm_proc.returncode == 0:
+        try:
+            olm_jobs = json.loads(olm_proc.stdout or "{}").get("items") or []
+        except ValueError:
+            olm_jobs = []
+        reapply_olm = False
+        for job in olm_jobs:
+            name = str((job.get("metadata") or {}).get("name") or "")
+            if name.startswith("ns8-okd-olm-install-") and _is_job_failed(job):
+                del_proc = _run_kubectl_best_effort(
+                    module_id, "-n", "olm", "delete", "job", name, "--ignore-not-found"
+                )
+                if del_proc is not None and del_proc.returncode == 0:
+                    deleted_jobs.append(f"olm/{name}")
+                    reapply_olm = True
+        if reapply_olm:
+            _run_kubectl_best_effort(
+                module_id,
+                "apply",
+                "-f",
+                "/var/lib/rancher/k3s/server/manifests/20-olm.yaml",
+            )
+
+    # (b) & (c) Inspect kube-system Pods and Jobs
+    ks_pods_proc = _run_kubectl_best_effort(
+        module_id, "-n", "kube-system", "get", "pods", "-o", "json"
+    )
+    ks_pods: list[dict[str, Any]] = []
+    if ks_pods_proc is not None and ks_pods_proc.returncode == 0:
+        try:
+            ks_pods = json.loads(ks_pods_proc.stdout or "{}").get("items") or []
+        except ValueError:
+            ks_pods = []
+
+    ingress_job_wedged = False
+    for pod in ks_pods:
+        name = str((pod.get("metadata") or {}).get("name") or "")
+        if name.startswith("metrics-server-") and _is_pod_crashing(pod):
+            logs_proc = _run_kubectl_best_effort(
+                module_id, "-n", "kube-system", "logs", name, "--tail=30"
+            )
+            combined_logs = ""
+            if logs_proc is not None:
+                combined_logs = (logs_proc.stdout or "") + "\n" + (logs_proc.stderr or "")
+            if "error reading /tmp/apiserver.key" not in combined_logs:
+                prev_proc = _run_kubectl_best_effort(
+                    module_id, "-n", "kube-system", "logs", name, "--previous", "--tail=30"
+                )
+                if prev_proc is not None:
+                    combined_logs += "\n" + (prev_proc.stdout or "") + "\n" + (prev_proc.stderr or "")
+            if "error reading /tmp/apiserver.key" in combined_logs:
+                del_pod = _run_kubectl_best_effort(
+                    module_id, "-n", "kube-system", "delete", "pod", name, "--ignore-not-found"
+                )
+                if del_pod is not None and del_pod.returncode == 0:
+                    deleted_pods.append(f"kube-system/{name}")
+        elif name.startswith("helm-install-ingress-nginx-") and _is_pod_crashing(pod):
+            ingress_job_wedged = True
+
+    ks_jobs_proc = _run_kubectl_best_effort(
+        module_id, "-n", "kube-system", "get", "jobs", "-o", "json"
+    )
+    if ks_jobs_proc is not None and ks_jobs_proc.returncode == 0:
+        try:
+            ks_jobs = json.loads(ks_jobs_proc.stdout or "{}").get("items") or []
+        except ValueError:
+            ks_jobs = []
+        for job in ks_jobs:
+            name = str((job.get("metadata") or {}).get("name") or "")
+            if name == "helm-install-ingress-nginx" and (
+                _is_job_failed(job) or ingress_job_wedged
+            ):
+                del_job = _run_kubectl_best_effort(
+                    module_id, "-n", "kube-system", "delete", "job", name, "--ignore-not-found"
+                )
+                if del_job is not None and del_job.returncode == 0:
+                    deleted_jobs.append(f"kube-system/{name}")
+
+    return {
+        "deleted_jobs": deleted_jobs,
+        "deleted_pods": deleted_pods,
+    }

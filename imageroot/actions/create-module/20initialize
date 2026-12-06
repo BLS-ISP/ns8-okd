@@ -110,6 +110,7 @@ def main() -> None:
         "k3s/server/cred",
         "kubelet",
         "cni",
+        "node-password",
         "console",
         "dex/data",
         "ganesha",

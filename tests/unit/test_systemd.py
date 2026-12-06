@@ -57,6 +57,7 @@ class TestRenderUnitFiles:
         assert not stale_nfs.exists()
         assert (state_dir / "kubelet").is_dir()
         assert (state_dir / "cni").is_dir()
+        assert (state_dir / "node-password").is_dir()
         assert (state_dir / "dex" / "data").is_dir()
 
         # Verify OIDC client secret & cookie session keys were written in state/console/
@@ -126,6 +127,7 @@ class TestRenderUnitFiles:
         assert "-v /lib/modules:/lib/modules:ro" in k3s_text
         assert "/kubelet:/var/lib/kubelet:rshared" in k3s_text
         assert "/cni:/var/lib/cni" in k3s_text
+        assert "/node-password:/etc/rancher/node" in k3s_text
         assert "--add-host=okd.example.com:127.0.0.1" in k3s_text
         assert "server --config=/etc/rancher/k3s/config.yaml" in k3s_text
         assert DEFAULT_IMAGES["k3s"] in k3s_text
@@ -227,6 +229,7 @@ class TestRenderUnitFiles:
         assert "--mount type=bind,src=/sys/fs/cgroup,dst=/sys/fs/cgroup,bind-propagation=rshared" in agent_text
         assert "mount --make-rshared" in agent_text
         assert "/kubelet:/var/lib/kubelet:rshared" in agent_text
+        assert "/node-password:/etc/rancher/node" in agent_text
         assert ":Z" not in agent_text
         assert "--pull=missing" in agent_text
         assert "--pull=always" not in agent_text

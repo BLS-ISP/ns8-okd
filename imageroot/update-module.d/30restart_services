@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -17,10 +18,13 @@ from okd.config import (  # noqa: E402
     read_secrets,
     write_secrets,
 )
+from okd.k8s import reconcile_failed_bootstrap_workloads  # noqa: E402
 from okd.systemd import (  # noqa: E402
     enable_and_restart_services,
     render_unit_files,
 )
+
+_K3S_TRUSTED_CIDRS = ("10.42.0.0/16", "10.43.0.0/16")
 
 
 def _parse_env_file(path: Path) -> dict[str, str]:
@@ -71,6 +75,42 @@ def _migrate_legacy_secrets(state_dir: Path) -> None:
         )
 
 
+def _run_fwcmd(*args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["firewall-cmd", *args],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def _ensure_k3s_firewalld_trust() -> None:
+    """Ensure k3s pod/service CIDRs are trusted in firewalld before service restart."""
+    try:
+        state = _run_fwcmd("--state")
+    except OSError:
+        return
+    if state.returncode != 0:
+        return
+
+    permanent_changed = False
+    for cidr in _K3S_TRUSTED_CIDRS:
+        if _run_fwcmd("--permanent", "--zone=trusted", f"--query-source={cidr}").returncode != 0:
+            if _run_fwcmd("--permanent", "--zone=trusted", f"--add-source={cidr}").returncode == 0:
+                permanent_changed = True
+        if _run_fwcmd("--zone=trusted", f"--query-source={cidr}").returncode != 0:
+            _run_fwcmd("--zone=trusted", f"--add-source={cidr}")
+
+    if _run_fwcmd("--permanent", "--query-masquerade").returncode != 0:
+        if _run_fwcmd("--permanent", "--add-masquerade").returncode == 0:
+            permanent_changed = True
+    if _run_fwcmd("--query-masquerade").returncode != 0:
+        _run_fwcmd("--add-masquerade")
+
+    if permanent_changed:
+        _run_fwcmd("--reload")
+
+
 def main() -> None:
     module_id = os.environ.get("MODULE_ID", "").strip()
     if not module_id:
@@ -97,6 +137,9 @@ def main() -> None:
     role = merged_env.get("OKD_ROLE", "server").strip().lower()
     nfs_enabled = merged_env.get("OKD_NFS_ENABLED", "false").strip().lower() == "true"
 
+    # Ensure firewalld trusts k3s pod/service CIDRs BEFORE restarting k3s
+    _ensure_k3s_firewalld_trust()
+
     render_unit_files(
         module_id=module_id,
         role=role,
@@ -109,6 +152,20 @@ def main() -> None:
         role=role,
         nfs_enabled=nfs_enabled,
     )
+
+    if role == "server":
+        try:
+            reconciled = reconcile_failed_bootstrap_workloads(module_id)
+            if reconciled.get("deleted_jobs") or reconciled.get("deleted_pods"):
+                print(
+                    f"Self-healed bootstrap workloads for {module_id}: {reconciled}",
+                    file=sys.stderr,
+                )
+        except Exception as exc:
+            print(
+                f"Notice: bootstrap workload reconciliation skipped for {module_id}: {exc}",
+                file=sys.stderr,
+            )
 
 
 if __name__ == "__main__":

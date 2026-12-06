@@ -14,18 +14,80 @@ elif os.environ.get("AGENT_INSTALL_DIR"):
 
 import agent  # noqa: E402
 
+_K3S_TRUSTED_CIDRS = ("10.42.0.0/16", "10.43.0.0/16")
+
+
+def _run_fwcmd(*args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["firewall-cmd", *args],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def _ensure_k3s_firewalld_trust() -> None:
+    """Allow k3s pod/service CIDRs in firewalld trusted zone + masquerade.
+
+    Without trusting ``10.42.0.0/16`` and ``10.43.0.0/16``, firewalld rejects
+    pod egress (e.g. CoreDNS -> upstream DNS) with ICMP ``host-prohibited``.
+    Applies to both ``server`` and ``agent`` nodes.
+    """
+    try:
+        state = _run_fwcmd("--state")
+    except OSError:
+        return
+    if state.returncode != 0:
+        return
+
+    permanent_changed = False
+    for cidr in _K3S_TRUSTED_CIDRS:
+        if _run_fwcmd("--permanent", "--zone=trusted", f"--query-source={cidr}").returncode != 0:
+            res = _run_fwcmd("--permanent", "--zone=trusted", f"--add-source={cidr}")
+            if res.returncode == 0:
+                permanent_changed = True
+            else:
+                print(
+                    f"Warning: firewall-cmd --permanent --zone=trusted --add-source={cidr} failed: {res.stderr.strip()}",
+                    file=sys.stderr,
+                )
+        if _run_fwcmd("--zone=trusted", f"--query-source={cidr}").returncode != 0:
+            res = _run_fwcmd("--zone=trusted", f"--add-source={cidr}")
+            if res.returncode != 0:
+                print(
+                    f"Warning: firewall-cmd --zone=trusted --add-source={cidr} failed: {res.stderr.strip()}",
+                    file=sys.stderr,
+                )
+
+    if _run_fwcmd("--permanent", "--query-masquerade").returncode != 0:
+        res = _run_fwcmd("--permanent", "--add-masquerade")
+        if res.returncode == 0:
+            permanent_changed = True
+        else:
+            print(
+                f"Warning: firewall-cmd --permanent --add-masquerade failed: {res.stderr.strip()}",
+                file=sys.stderr,
+            )
+    if _run_fwcmd("--query-masquerade").returncode != 0:
+        res = _run_fwcmd("--add-masquerade")
+        if res.returncode != 0:
+            print(
+                f"Warning: firewall-cmd --add-masquerade failed: {res.stderr.strip()}",
+                file=sys.stderr,
+            )
+
+    if permanent_changed:
+        res = _run_fwcmd("--reload")
+        if res.returncode != 0:
+            print(f"Warning: firewall-cmd --reload failed: {res.stderr.strip()}", file=sys.stderr)
+
 
 def _firewall_service_exists(service_name: str) -> bool:
     """Return True if firewalld currently defines ``service_name``."""
     if Path(f"/etc/firewalld/services/{service_name}.xml").is_file():
         return True
     try:
-        proc = subprocess.run(
-            ["firewall-cmd", "--permanent", "--get-services"],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+        proc = _run_fwcmd("--permanent", "--get-services")
         if proc.returncode == 0:
             return service_name in proc.stdout.split()
     except OSError:
@@ -34,6 +96,9 @@ def _firewall_service_exists(service_name: str) -> bool:
 
 
 def main() -> None:
+    # Always trust k3s pod/service CIDRs on both server and agent nodes
+    _ensure_k3s_firewalld_trust()
+
     role = os.environ.get("OKD_ROLE", "server").strip().lower()
     if role != "server":
         return

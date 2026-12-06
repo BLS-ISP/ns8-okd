@@ -95,6 +95,64 @@ def _firewall_service_exists(service_name: str) -> bool:
     return False
 
 
+def _remove_k3s_firewalld_trust() -> None:
+    """Remove k3s pod/service CIDRs from firewalld trusted zone on module destroy."""
+    try:
+        state = subprocess.run(
+            ["firewall-cmd", "--state"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError:
+        return
+    if state.returncode != 0:
+        return
+
+    permanent_changed = False
+    for cidr in ("10.42.0.0/16", "10.43.0.0/16"):
+        if (
+            subprocess.run(
+                ["firewall-cmd", "--zone=trusted", f"--query-source={cidr}"],
+                capture_output=True,
+                text=True,
+                check=False,
+            ).returncode
+            == 0
+        ):
+            subprocess.run(
+                ["firewall-cmd", "--zone=trusted", f"--remove-source={cidr}"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        if (
+            subprocess.run(
+                ["firewall-cmd", "--permanent", "--zone=trusted", f"--query-source={cidr}"],
+                capture_output=True,
+                text=True,
+                check=False,
+            ).returncode
+            == 0
+        ):
+            res = subprocess.run(
+                ["firewall-cmd", "--permanent", "--zone=trusted", f"--remove-source={cidr}"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if res.returncode == 0:
+                permanent_changed = True
+
+    if permanent_changed:
+        subprocess.run(
+            ["firewall-cmd", "--reload"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+
 def _resolve_local_traefik_instance() -> str:
     resolver = getattr(agent, "resolve_agent_id", None)
     if callable(resolver):
@@ -176,6 +234,7 @@ def main() -> None:
     _remove_podman_containers(module_id)
     _unmount_kubelet_dir(module_id)
     _unbind_user_domains()
+    _remove_k3s_firewalld_trust()
 
     if role == "server":
         _delete_traefik_routes(module_id)

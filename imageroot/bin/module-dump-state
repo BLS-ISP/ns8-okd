@@ -57,10 +57,11 @@ def _sqlite_online_backup(src_db: Path, dst_db: Path) -> None:
 def main() -> None:
     state_dir = _resolve_state_dir()
 
-    # Always ensure backup directory exists so Restic state-include.conf never
-    # fails on agent or unconfigured nodes.
+    # Always ensure backup and node-password directories exist so Restic
+    # state-include.conf never fails on agent, unconfigured, or upgraded nodes.
     backup_dir = state_dir / "backup"
     backup_dir.mkdir(parents=True, exist_ok=True)
+    (state_dir / "node-password").mkdir(parents=True, exist_ok=True)
 
     # 1. Online SQLite backup of k3s embedded datastore
     _sqlite_online_backup(

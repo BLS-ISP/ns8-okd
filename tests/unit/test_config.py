@@ -353,6 +353,8 @@ class TestGaneshaAndManifests:
 
         olm_text = (tmp_path / "k3s/server/manifests/20-olm.yaml").read_text(encoding="utf-8")
         assert "v0.46.0" in olm_text
+        assert "backoffLimit: 10" in olm_text
+        assert "imagePullPolicy: IfNotPresent" in olm_text
         assert "docker.io/alpine/k8s:1.31.4" in olm_text
         assert "pipefail" not in olm_text
         assert "$${" not in olm_text

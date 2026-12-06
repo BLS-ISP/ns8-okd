@@ -196,9 +196,10 @@ def render_unit_files(
     target_dir = Path(systemd_dir)
     target_dir.mkdir(parents=True, exist_ok=True)
 
-    # Ensure host bind-mount dirs exist for k3s kubelet & CNI persistence
+    # Ensure host bind-mount dirs exist for k3s kubelet, CNI, & node password persistence
     (state_path / "kubelet").mkdir(parents=True, exist_ok=True)
     (state_path / "cni").mkdir(parents=True, exist_ok=True)
+    (state_path / "node-password").mkdir(parents=True, exist_ok=True)
 
     images = _resolve_images(env)
     nfs_enabled = _is_truthy(env.get("OKD_NFS_ENABLED", env.get("NFS_ENABLED", "false")))
