@@ -478,8 +478,9 @@ jobs:
           # 2. Start k3s and verify /readyz == ok + node Ready
           launch_unit("okd1-k3s.service")
           api_ok = False
+          last_readyz = ""
           start_t = time.monotonic()
-          while time.monotonic() - start_t < 120:
+          while time.monotonic() - start_t < 90:
               if time.monotonic() - start_t > 10:
                   insp = subprocess.run(
                       ["/usr/bin/podman", "inspect", "-f", "{{.State.Running}}", "okd1-k3s"],
@@ -490,12 +491,25 @@ jobs:
                   ["/usr/bin/podman", "exec", "okd1-k3s", "k3s", "kubectl", "get", "--raw", "/readyz"],
                   capture_output=True, text=True,
               )
+              last_readyz = f"rc={res.returncode} stdout={res.stdout.strip()!r} stderr={res.stderr.strip()!r}"
               if res.returncode == 0 and res.stdout.strip() == "ok":
                   api_ok = True
                   print("okd1-k3s /readyz == ok!", flush=True)
                   break
               time.sleep(2)
-          assert api_ok, "okd1-k3s API did not become ready within 120s"
+          if not api_ok:
+              verb = subprocess.run(
+                  ["/usr/bin/podman", "exec", "okd1-k3s", "k3s", "kubectl", "get", "--raw", "/readyz?verbose"],
+                  capture_output=True, text=True,
+              )
+              ls_k3s = subprocess.run(
+                  ["/usr/bin/podman", "exec", "okd1-k3s", "ls", "-la", "/var/lib/rancher/k3s", "/etc/rancher/k3s"],
+                  capture_output=True, text=True,
+              )
+              print("READYZ_LAST:", last_readyz, flush=True)
+              print("READYZ_VERBOSE:", verb.returncode, verb.stdout, verb.stderr, flush=True)
+              print("LS_K3S:", ls_k3s.stdout, ls_k3s.stderr, flush=True)
+          assert api_ok, f"okd1-k3s API did not become ready within 90s: {last_readyz}"
 
           node_ready = False
           last_nodes_out = ""
