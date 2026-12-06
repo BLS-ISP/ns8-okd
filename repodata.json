@@ -37,6 +37,25 @@
     ],
     "versions": [
       {
+        "tag": "1.0.6",
+        "testing": false,
+        "labels": {
+          "org.opencontainers.image.source": "https://github.com/BLS-ISP/ns8-okd",
+          "org.opencontainers.image.title": "NethServer 8 OKD Module",
+          "org.opencontainers.image.description": "Lightweight containerized Kubernetes (k3s) with OKD Web Console, OLM, Helm, and 1-click multi-node scaling for NethServer 8",
+          "org.opencontainers.image.vendor": "BLS-ISP",
+          "org.opencontainers.image.licenses": "GPL-3.0-or-later",
+          "org.nethserver.name": "okd",
+          "org.nethserver.description": "Lightweight containerized Kubernetes (k3s) with OKD Web Console, OLM, Helm, and 1-click multi-node scaling for NethServer 8",
+          "org.nethserver.rootfull": "1",
+          "org.nethserver.max-per-node": "1",
+          "org.nethserver.min-core": "3.0.0",
+          "org.nethserver.tcp-ports-demand": "5",
+          "org.nethserver.authorizations": "traefik@any:routeadm node:fwadm cluster:accountconsumer",
+          "org.nethserver.images": "docker.io/rancher/k3s:v1.31.4-k3s1 quay.io/openshift/origin-console:4.17 ghcr.io/dexidp/dex:v2.41.1 docker.io/izdock/nfs-ganesha:15.12-23"
+        }
+      },
+      {
         "tag": "1.0.5",
         "testing": false,
         "labels": {
