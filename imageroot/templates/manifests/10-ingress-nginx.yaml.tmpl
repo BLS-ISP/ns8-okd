@@ -16,6 +16,12 @@ spec:
       hostNetwork: true
       dnsPolicy: ClusterFirstWithHostNet
       healthCheckHost: "127.0.0.1"
+      livenessProbe:
+        httpGet:
+          host: "127.0.0.1"
+      readinessProbe:
+        httpGet:
+          host: "127.0.0.1"
       hostPort:
         enabled: false
       service:

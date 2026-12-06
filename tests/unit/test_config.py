@@ -345,6 +345,13 @@ class TestGaneshaAndManifests:
         assert 'bind-address-ipv4: "127.0.0.1"' in ingress_text
         assert 'disable-ipv6: "true"' in ingress_text
         assert 'healthCheckHost: "127.0.0.1"' in ingress_text
+        ingress_doc = yaml.safe_load(ingress_text)
+        ingress_vals = yaml.safe_load(ingress_doc["spec"]["valuesContent"])
+        assert ingress_vals["controller"]["livenessProbe"]["httpGet"]["host"] == "127.0.0.1"
+        assert ingress_vals["controller"]["readinessProbe"]["httpGet"]["host"] == "127.0.0.1"
+        assert ingress_vals["controller"]["nodeSelector"] == {
+            "node-role.kubernetes.io/control-plane": "true"
+        }
         assert "bind-address:" not in ingress_text
         assert 'http-port: "20003"' in ingress_text
         assert 'https-port: "20005"' in ingress_text

@@ -374,3 +374,50 @@ class TestReconcileFailedBootstrapWorkloads:
             "deleted_jobs": [],
             "deleted_pods": [],
         }
+
+    def test_reconciles_unready_restarting_metrics_server_via_previous_logs(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        ks_pods_json = json.dumps(
+            {
+                "items": [
+                    {
+                        "metadata": {"name": "metrics-server-restarting"},
+                        "status": {
+                            "containerStatuses": [
+                                {"ready": False, "restartCount": 3, "state": {"running": {}}}
+                            ]
+                        },
+                    }
+                ]
+            }
+        )
+
+        def fake_run(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+            args = cmd[4:]
+            if args == ["-n", "kube-system", "get", "pods", "-o", "json"]:
+                return subprocess.CompletedProcess(cmd, 0, ks_pods_json, "")
+            if args == ["-n", "kube-system", "logs", "metrics-server-restarting", "--tail=30"]:
+                return subprocess.CompletedProcess(cmd, 0, "starting up...\n", "")
+            if args == ["-n", "kube-system", "logs", "metrics-server-restarting", "--previous", "--tail=30"]:
+                return subprocess.CompletedProcess(
+                    cmd, 0, "", "error reading /tmp/apiserver.key: EOF\n"
+                )
+            if args == ["-n", "olm", "get", "jobs", "-o", "json"] or args == [
+                "-n",
+                "kube-system",
+                "get",
+                "jobs",
+                "-o",
+                "json",
+            ]:
+                return subprocess.CompletedProcess(cmd, 0, '{"items": []}', "")
+            return subprocess.CompletedProcess(cmd, 0, "ok\n", "")
+
+        monkeypatch.setattr(subprocess, "run", fake_run)
+        result = k8s.reconcile_failed_bootstrap_workloads("okd1")
+        assert result == {
+            "deleted_jobs": [],
+            "deleted_pods": ["kube-system/metrics-server-restarting"],
+        }

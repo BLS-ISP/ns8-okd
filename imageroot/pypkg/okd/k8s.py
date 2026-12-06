@@ -336,6 +336,14 @@ def _is_pod_crashing(pod: dict[str, Any]) -> bool:
     return status.get("phase") == "Failed"
 
 
+def _is_pod_unready_restarting(pod: dict[str, Any], min_restarts: int = 2) -> bool:
+    status = pod.get("status") or {}
+    for cs in status.get("containerStatuses") or []:
+        if not cs.get("ready", False) and int(cs.get("restartCount") or 0) >= min_restarts:
+            return True
+    return False
+
+
 def reconcile_failed_bootstrap_workloads(module_id: str) -> dict[str, list[str]]:
     """Best-effort self-healing for wedged k3s bootstrap Jobs and Pods.
 
@@ -389,7 +397,9 @@ def reconcile_failed_bootstrap_workloads(module_id: str) -> dict[str, list[str]]
     ingress_job_wedged = False
     for pod in ks_pods:
         name = str((pod.get("metadata") or {}).get("name") or "")
-        if name.startswith("metrics-server-") and _is_pod_crashing(pod):
+        if name.startswith("metrics-server-") and (
+            _is_pod_crashing(pod) or _is_pod_unready_restarting(pod, min_restarts=2)
+        ):
             logs_proc = _run_kubectl_best_effort(
                 module_id, "-n", "kube-system", "logs", name, "--tail=30"
             )
