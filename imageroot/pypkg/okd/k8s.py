@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 import subprocess
+import sys
 import time
 from typing import Any
 
@@ -31,14 +32,62 @@ def _kubectl_cmd(module_id: str, *args: str) -> list[str]:
     ]
 
 
+def _dump_k3s_container_logs(container_name: str, tail: int = 60) -> None:
+    try:
+        proc = subprocess.run(
+            ["podman", "logs", "--tail", str(tail), container_name],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+        output = (proc.stdout or "") + (proc.stderr or "")
+        if output.strip():
+            print(
+                f"--- podman logs --tail {tail} {container_name} ---\n{output.rstrip()}",
+                file=sys.stderr,
+            )
+    except (subprocess.SubprocessError, OSError):
+        pass
+
+
+def _is_k3s_container_running(container_name: str) -> bool | None:
+    """Return ``True`` if running, ``False`` if exited/crashed, ``None`` if unknown."""
+    try:
+        proc = subprocess.run(
+            ["podman", "inspect", "-f", "{{.State.Running}}", container_name],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        if proc.returncode == 0:
+            state = proc.stdout.strip().lower()
+            if state == "true":
+                return True
+            if state == "false":
+                return False
+    except (subprocess.SubprocessError, OSError):
+        pass
+    return None
+
+
 def wait_for_api_ready(
     module_id: str,
     timeout_seconds: int = 180,
     poll_interval: float = 2.0,
+    fail_fast_grace_seconds: float = 10.0,
 ) -> bool:
-    """Wait until the k3s Kubernetes API ``/readyz`` endpoint responds ``ok``."""
+    """Wait until the k3s Kubernetes API ``/readyz`` endpoint responds ``ok``.
+
+    After ``fail_fast_grace_seconds``, inspects the k3s container state on failed
+    polls; if the container has exited/crashed, immediately dumps its recent logs
+    to ``sys.stderr`` and returns ``False`` instead of stalling until timeout.
+    """
+    container_name = _k3s_container_name(module_id)
     cmd = _kubectl_cmd(module_id, "get", "--raw", "/readyz")
-    deadline = time.monotonic() + max(0, timeout_seconds)
+    start = time.monotonic()
+    deadline = start + max(0, timeout_seconds)
 
     while True:
         try:
@@ -54,8 +103,20 @@ def wait_for_api_ready(
         except (subprocess.SubprocessError, OSError):
             pass
 
-        remaining = deadline - time.monotonic()
+        now = time.monotonic()
+        if (now - start) >= fail_fast_grace_seconds:
+            running = _is_k3s_container_running(container_name)
+            if running is False:
+                print(
+                    f"ERROR: Container {container_name} is not running; aborting API readiness wait.",
+                    file=sys.stderr,
+                )
+                _dump_k3s_container_logs(container_name)
+                return False
+
+        remaining = deadline - now
         if remaining <= 0:
+            _dump_k3s_container_logs(container_name)
             return False
         time.sleep(min(poll_interval, remaining))
 

@@ -12,6 +12,7 @@ EnvironmentFile=${STATE_DIR}/environment
 EnvironmentFile=-${STATE_DIR}/secrets.env
 ExecStartPre=/bin/rm -f %t/${MODULE_ID}-k3s.pid %t/${MODULE_ID}-k3s.ctr-id
 ExecStartPre=-/usr/bin/podman rm -f --ignore ${MODULE_ID}-k3s
+ExecStartPre=/bin/bash -c 'mkdir -p ${STATE_DIR}/kubelet ${STATE_DIR}/cni; findmnt -n ${STATE_DIR}/kubelet >/dev/null 2>&1 || mount --bind ${STATE_DIR}/kubelet ${STATE_DIR}/kubelet; mount --make-rshared ${STATE_DIR}/kubelet'
 ExecStart=/usr/bin/podman run \
     --conmon-pidfile %t/${MODULE_ID}-k3s.pid \
     --cidfile %t/${MODULE_ID}-k3s.ctr-id \
@@ -29,7 +30,7 @@ ExecStart=/usr/bin/podman run \
     --tmpfs /var/run \
     -e K3S_TOKEN \
     -e KUBECONFIG=/var/lib/rancher/k3s/k3s.yaml \
-    -v /sys/fs/cgroup:/sys/fs/cgroup:rw \
+    --mount type=bind,src=/sys/fs/cgroup,dst=/sys/fs/cgroup,bind-propagation=rshared \
     -v /lib/modules:/lib/modules:ro \
     -v ${STATE_DIR}/kubelet:/var/lib/kubelet:rshared \
     -v ${STATE_DIR}/cni:/var/lib/cni \

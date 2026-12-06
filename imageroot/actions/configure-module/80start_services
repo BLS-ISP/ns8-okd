@@ -35,6 +35,8 @@ def main() -> None:
         env=merged_env,
     )
 
+    # Starts k3s + dex, waits for k3s API readiness (fail-fast with container logs),
+    # then starts console (+ optional nfs) with rich systemd/podman diagnostics on error.
     enable_and_restart_services(
         module_id=module_id,
         role=role,
@@ -42,10 +44,11 @@ def main() -> None:
     )
 
     if role == "server":
-        ready = wait_for_api_ready(module_id=module_id, timeout_seconds=180, poll_interval=2.0)
+        # Immediate readiness check (returns on first poll when API is already up).
+        ready = wait_for_api_ready(module_id=module_id, timeout_seconds=30, poll_interval=2.0)
         if not ready:
             print(
-                f"ERROR: k3s API server for {module_id} did not become ready within 180s.",
+                f"ERROR: k3s API server for {module_id} is not ready after service startup.",
                 file=sys.stderr,
             )
             sys.exit(1)

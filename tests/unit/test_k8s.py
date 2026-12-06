@@ -63,6 +63,38 @@ class TestWaitForApiReady:
 
         assert k8s.wait_for_api_ready("okd1", timeout_seconds=2, poll_interval=1.0) is False
 
+    def test_fail_fast_when_k3s_container_exited(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        def fake_run(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+            if cmd[:2] == ["podman", "exec"]:
+                return subprocess.CompletedProcess(cmd, 125, "", "container not running")
+            if cmd[:2] == ["podman", "inspect"]:
+                return subprocess.CompletedProcess(cmd, 0, "false\n", "")
+            if cmd[:2] == ["podman", "logs"]:
+                return subprocess.CompletedProcess(cmd, 0, "fatal: cgroup error\n", "")
+            raise AssertionError(f"Unexpected cmd: {cmd}")
+
+        monkeypatch.setattr(subprocess, "run", fake_run)
+        ticks = iter([0.0, 12.0])
+        monkeypatch.setattr(time, "monotonic", lambda: next(ticks))
+        monkeypatch.setattr(time, "sleep", lambda _: None)
+
+        assert (
+            k8s.wait_for_api_ready(
+                "okd1",
+                timeout_seconds=180,
+                poll_interval=2.0,
+                fail_fast_grace_seconds=10.0,
+            )
+            is False
+        )
+        captured = capsys.readouterr()
+        assert "is not running" in captured.err
+        assert "fatal: cgroup error" in captured.err
+
 
 class TestGetNodes:
     def test_get_nodes_parses_control_plane_and_worker(

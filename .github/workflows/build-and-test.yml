@@ -171,76 +171,355 @@ jobs:
           done
           echo "All 5 pinned OCI images verified publicly reachable."
 
-      - name: Smoke-test real Dex v2.41.1 container (UID 1001 + OIDC discovery)
+      - name: Smoke-test real rootful Podman full stack (k3s + Dex + origin-console + TLS proxy)
         run: |
-          SMOKE_DIR="$(mktemp -d)"
-          cleanup() {
-            docker rm -f smoke-dex >/dev/null 2>&1 || true
-            rm -f /tmp/smoke-oidc.json || true
-            sudo rm -rf "${SMOKE_DIR}" || true
-          }
-          trap cleanup EXIT
+          sudo apt-get update
+          sudo apt-get install -y podman openssl
 
-          mkdir -p "${SMOKE_DIR}/data"
-          chmod 700 "${SMOKE_DIR}/data"
+          SMOKE_ROOT="/tmp/okd1-smoke"
+          sudo rm -rf "${SMOKE_ROOT}"
+          mkdir -p "${SMOKE_ROOT}/state" "${SMOKE_ROOT}/systemd"
 
-          PYTHONPATH=imageroot/pypkg python3 - "${SMOKE_DIR}/config.yaml" <<'EOF'
-          import inspect, sys
-          from okd.config import build_dex_config, hash_password_bcrypt, write_yaml_atomic
-
-          sig = inspect.signature(build_dex_config)
-          kwargs = dict(
-              issuer_url="http://127.0.0.1:15556/dex",
-              client_id="okd-console",
-              client_secret="smoke-test-secret-0123456789",
-              redirect_uri="http://127.0.0.1:19000/auth/callback",
-              local_admin_user="admin",
-              local_admin_email="admin@smoke.local",
-              local_admin_hash=hash_password_bcrypt("SmokePass123!"),
-              ldap_cfg=None,
-          )
-          if "dex_port" in sig.parameters:
-              kwargs["dex_port"] = 15556
-          elif "web_http_addr" in sig.parameters:
-              kwargs["web_http_addr"] = "127.0.0.1:15556"
-          cfg = build_dex_config(**kwargs)
-          cfg["web"] = {"http": "127.0.0.1:15556"}
-          write_yaml_atomic(sys.argv[1], cfg)
-          EOF
-
-          chmod 600 "${SMOKE_DIR}/config.yaml"
-          sudo chown -R 1001:1001 "${SMOKE_DIR}"
-
-          docker run -d \
-            --name smoke-dex \
-            --network=host \
-            -v "${SMOKE_DIR}/config.yaml:/etc/dex/config.yaml:ro" \
-            -v "${SMOKE_DIR}/data:/var/dex/data" \
-            ghcr.io/dexidp/dex:v2.41.1 \
-            dex serve /etc/dex/config.yaml
-
-          ready=0
-          for _ in $(seq 1 20); do
-            if curl -sf http://127.0.0.1:15556/dex/.well-known/openid-configuration > /tmp/smoke-oidc.json; then
-              ready=1
-              break
+          PROXY_PID=""
+          cleanup_podman() {
+            local rc=$?
+            if [[ "${rc}" != "0" ]]; then
+              echo "=== FAILURE DIAGNOSTICS ===" >&2
+              sudo podman ps -a >&2 || true
+              for ctr in okd1-k3s okd1-dex okd1-console; do
+                echo "--- podman logs ${ctr} ---" >&2
+                sudo podman logs --tail 80 "${ctr}" >&2 || true
+              done
+              if [[ -f "${SMOKE_ROOT}/proxy.log" ]]; then
+                echo "--- tls proxy log ---" >&2
+                cat "${SMOKE_ROOT}/proxy.log" >&2 || true
+              fi
             fi
-            sleep 1
-          done
+            if [[ -n "${PROXY_PID}" ]]; then
+              sudo kill "${PROXY_PID}" >/dev/null 2>&1 || true
+            fi
+            sudo podman rm -f --ignore okd1-console okd1-dex okd1-k3s >/dev/null 2>&1 || true
+            if mountpoint -q "${SMOKE_ROOT}/state/kubelet" 2>/dev/null; then
+              sudo umount -l "${SMOKE_ROOT}/state/kubelet" || true
+            fi
+            sudo rm -rf "${SMOKE_ROOT}" || true
+          }
+          trap cleanup_podman EXIT
 
-          if [[ "${ready}" != "1" ]]; then
-            echo "Dex failed to serve OIDC discovery:" >&2
-            docker logs smoke-dex >&2 || true
-            exit 1
-          fi
+          # Generate a self-signed cert simulating NS8 Traefik default/self-signed cert
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 \
+            -keyout "${SMOKE_ROOT}/traefik.key" \
+            -out "${SMOKE_ROOT}/traefik.crt" \
+            -subj "/CN=okd.smoke.local" \
+            -addext "subjectAltName=DNS:okd.smoke.local,IP:127.0.0.1"
 
-          python3 - /tmp/smoke-oidc.json <<'EOF'
-          import json, sys
-          doc = json.load(open(sys.argv[1], encoding="utf-8"))
-          assert doc.get("issuer") == "http://127.0.0.1:15556/dex", doc
-          assert "authorization_endpoint" in doc and "token_endpoint" in doc, doc
-          print("Dex OIDC discovery verified:", doc["issuer"])
-          EOF
+          # Write a tiny TLS reverse proxy on 127.0.0.1:443 forwarding /dex -> 15556 and / -> 19000
+          cat > "${SMOKE_ROOT}/tls_proxy.py" <<'PYEOF'
+          import http.client, http.server, socketserver, ssl, sys
+
+          class ProxyHandler(http.server.BaseHTTPRequestHandler):
+              protocol_version = "HTTP/1.1"
+              def _proxy(self):
+                  target_port = 15556 if self.path.startswith("/dex") else 19000
+                  length = int(self.headers.get("Content-Length", "0"))
+                  body = self.rfile.read(length) if length > 0 else None
+                  conn = http.client.HTTPConnection("127.0.0.1", target_port, timeout=15)
+                  hdrs = {k: v for k, v in self.headers.items() if k.lower() != "connection"}
+                  hdrs["X-Forwarded-Proto"] = "https"
+                  hdrs["X-Forwarded-Host"] = self.headers.get("Host", "okd.smoke.local")
+                  conn.request(self.command, self.path, body=body, headers=hdrs)
+                  resp = conn.getresponse()
+                  data = resp.read()
+                  self.send_response(resp.status, resp.reason)
+                  for k, v in resp.getheaders():
+                      if k.lower() not in ("transfer-encoding", "connection"):
+                          self.send_header(k, v)
+                  self.send_header("Content-Length", str(len(data)))
+                  self.end_headers()
+                  if self.command != "HEAD":
+                      self.wfile.write(data)
+                  conn.close()
+              def do_GET(self): self._proxy()
+              def do_POST(self): self._proxy()
+              def do_HEAD(self): self._proxy()
+              def log_message(self, fmt, *args):
+                  sys.stderr.write(f"[proxy] {fmt % args}\n")
+
+          class ThreadedTLSServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
+              daemon_threads = True
+              allow_reuse_address = True
+
+          srv = ThreadedTLSServer(("127.0.0.1", 443), ProxyHandler)
+          ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+          ctx.load_cert_chain(sys.argv[1], sys.argv[2])
+          srv.socket = ctx.wrap_socket(srv.socket, server_side=True)
+          srv.serve_forever()
+          PYEOF
+
+          sudo python3 "${SMOKE_ROOT}/tls_proxy.py" "${SMOKE_ROOT}/traefik.crt" "${SMOKE_ROOT}/traefik.key" > "${SMOKE_ROOT}/proxy.log" 2>&1 &
+          PROXY_PID=$!
+
+          HOST_IP="$(hostname -I | awk '{print $1}')"
+          PYTHON_BIN="$(command -v python3)"
+          echo "Using HOST_IP=${HOST_IP} PYTHON_BIN=${PYTHON_BIN}"
+
+          # Render REAL configs and systemd units via okd.config & okd.systemd
+          sudo PYTHONPATH="${PWD}/imageroot/pypkg" "${PYTHON_BIN}" - "${SMOKE_ROOT}" "${HOST_IP}" <<'PYEOF'
+          import pathlib, sys
+          from okd import DEFAULT_IMAGES
+          from okd.config import (
+              build_dex_config,
+              build_k3s_server_config,
+              hash_password_bcrypt,
+              render_manifests,
+              write_secrets,
+              write_text_atomic,
+              write_yaml_atomic,
+          )
+          from okd.systemd import render_unit_files
+
+          root = pathlib.Path(sys.argv[1])
+          host_ip = sys.argv[2]
+          state_dir = root / "state"
+          systemd_dir = root / "systemd"
+          host = "okd.smoke.local"
+
+          secrets = {
+              "K3S_TOKEN": "smoke-k3s-token-0123456789abcdef",
+              "DEX_CLIENT_SECRET": "smoke-dex-secret-0123456789abcdef",
+              "LOCAL_ADMIN_PASSWORD": "SmokeAdminPassword123!",
+              "LOCAL_ADMIN_HASH": hash_password_bcrypt("SmokeAdminPassword123!"),
+          }
+          write_secrets(state_dir, secrets)
+
+          k3s_cfg = build_k3s_server_config(
+              wg_ip=host_ip,
+              console_host=host,
+              dex_issuer=f"https://{host}/dex",
+              state_dir=str(state_dir),
+              oidc_ca_file="/etc/rancher/k3s/oidc-ca.crt",
+              flannel_iface=None,
+          )
+          write_yaml_atomic(state_dir / "k3s" / "config.yaml", k3s_cfg)
+
+          dex_cfg = build_dex_config(
+              issuer_url=f"https://{host}/dex",
+              client_id="okd-console",
+              client_secret=secrets["DEX_CLIENT_SECRET"],
+              redirect_uri=f"https://{host}/auth/callback",
+              local_admin_user="admin",
+              local_admin_email=f"admin@{host}",
+              local_admin_hash=secrets["LOCAL_ADMIN_HASH"],
+              ldap_cfg=None,
+              dex_port=15556,
+          )
+          write_yaml_atomic(state_dir / "dex" / "config.yaml", dex_cfg)
+
+          render_manifests(
+              state_dir=state_dir,
+              ingress_http_port=18080,
+              admin_email=f"admin@{host}",
+              admin_group="Domain Admins",
+              nfs_enabled=False,
+              wg_ip=host_ip,
+              nfs_port=20499,
+              ingress_https_port=18443,
+          )
+
+          env = {
+              "OKD_HOST": host,
+              "TCP_PORT_CONSOLE": "19000",
+              "TCP_PORT_DEX": "15556",
+              "TCP_PORT_INGRESS_HTTP": "18080",
+              "TCP_PORT_NFS": "20499",
+              "TCP_PORT_INGRESS_HTTPS": "18443",
+              "WG_IP": host_ip,
+              "OKD_NFS_ENABLED": "false",
+              "OKD_OIDC_CA_FILE": str(root / "traefik.crt"),
+              "K3S_IMAGE": DEFAULT_IMAGES["k3s"],
+              "ORIGIN_CONSOLE_IMAGE": DEFAULT_IMAGES["console"],
+              "DEX_IMAGE": DEFAULT_IMAGES["dex"],
+              "NFS_GANESHA_IMAGE": DEFAULT_IMAGES["nfs"],
+          }
+          env_lines = "\n".join(f"{k}={v}" for k, v in env.items()) + "\n"
+          write_text_atomic(state_dir / "environment", env_lines, mode=0o644)
+
+          render_env = dict(env)
+          render_env.update(secrets)
+          units = render_unit_files("okd1", "server", state_dir, render_env, systemd_dir=systemd_dir)
+          print("Rendered real systemd units:", [u.name for u in units])
+          PYEOF
+
+          # Execute the ACTUAL ExecStartPre + ExecStart podman commands from rendered units
+          sudo "${PYTHON_BIN}" - "${SMOKE_ROOT}" <<'PYEOF'
+          import http.client, json, os, pathlib, shlex, subprocess, sys, time, urllib.request, ssl
+
+          root = pathlib.Path(sys.argv[1])
+          state_dir = root / "state"
+          systemd_dir = root / "systemd"
+
+          def load_env_file(path: pathlib.Path) -> dict[str, str]:
+              out = {}
+              if not path.is_file():
+                  return out
+              for line in path.read_text(encoding="utf-8").splitlines():
+                  line = line.strip()
+                  if not line or line.startswith("#") or "=" not in line:
+                      continue
+                  k, v = line.split("=", 1)
+                  out[k.strip()] = v.strip()
+              return out
+
+          proc_env = os.environ.copy()
+          proc_env.update(load_env_file(state_dir / "environment"))
+          proc_env.update(load_env_file(state_dir / "secrets.env"))
+
+          def parse_unit(unit_path: pathlib.Path):
+              pre_cmds = []
+              exec_start = None
+              lines = unit_path.read_text(encoding="utf-8").splitlines()
+              i = 0
+              while i < len(lines):
+                  line = lines[i]
+                  while line.endswith("\\") and i + 1 < len(lines):
+                      line = line[:-1] + " " + lines[i + 1].lstrip()
+                      i += 1
+                  if line.startswith("ExecStartPre="):
+                      cmd = line[len("ExecStartPre="):].lstrip("-")
+                      if "%t/" not in cmd:
+                          pre_cmds.append(cmd)
+                  elif line.startswith("ExecStart="):
+                      exec_start = line[len("ExecStart="):].strip()
+                  i += 1
+              assert exec_start, f"No ExecStart in {unit_path}"
+              return pre_cmds, exec_start
+
+          def launch_unit(unit_name: str):
+              pre_cmds, exec_start = parse_unit(systemd_dir / unit_name)
+              for cmd in pre_cmds:
+                  print(f"[{unit_name}] ExecStartPre: {cmd}", flush=True)
+                  subprocess.run(shlex.split(cmd), env=proc_env, check=False)
+              tokens = shlex.split(exec_start)
+              cleaned = []
+              skip_next = False
+              for idx, tok in enumerate(tokens):
+                  if skip_next:
+                      skip_next = False
+                      continue
+                  if tok in ("--conmon-pidfile", "--cidfile"):
+                      skip_next = True
+                      continue
+                  if tok in ("--cgroups=no-conmon", "--sdnotify=conmon"):
+                      continue
+                  cleaned.append(tok)
+                  if idx == 1 and tok == "run":
+                      cleaned.append("-d")
+              print(f"[{unit_name}] ExecStart: {' '.join(cleaned)}", flush=True)
+              subprocess.run(cleaned, env=proc_env, check=True)
+
+          # 1. Start Dex and verify OIDC discovery (direct + via local TLS proxy)
+          launch_unit("okd1-dex.service")
+          dex_ok = False
+          for _ in range(30):
+              try:
+                  with urllib.request.urlopen("http://127.0.0.1:15556/dex/.well-known/openid-configuration", timeout=3) as resp:
+                      doc = json.loads(resp.read().decode("utf-8"))
+                      if doc.get("issuer") == "https://okd.smoke.local/dex":
+                          dex_ok = True
+                          print("okd1-dex OIDC discovery OK:", doc["issuer"], flush=True)
+                          break
+              except Exception:
+                  time.sleep(1)
+          assert dex_ok, "okd1-dex failed to serve OIDC discovery"
+
+          tls_ctx = ssl.create_default_context(cafile=str(root / "traefik.crt"))
+          req = urllib.request.Request("https://127.0.0.1:443/dex/.well-known/openid-configuration", headers={"Host": "okd.smoke.local"})
+          with urllib.request.urlopen(req, context=tls_ctx, timeout=5) as resp:
+              doc = json.loads(resp.read().decode("utf-8"))
+              assert doc.get("issuer") == "https://okd.smoke.local/dex"
+              print("Local TLS proxy -> okd1-dex verified!", flush=True)
+
+          # 2. Start k3s and verify /readyz == ok + node Ready
+          launch_unit("okd1-k3s.service")
+          api_ok = False
+          start_t = time.monotonic()
+          while time.monotonic() - start_t < 120:
+              if time.monotonic() - start_t > 10:
+                  insp = subprocess.run(
+                      ["/usr/bin/podman", "inspect", "-f", "{{.State.Running}}", "okd1-k3s"],
+                      capture_output=True, text=True,
+                  )
+                  assert insp.returncode == 0 and insp.stdout.strip() == "true", f"okd1-k3s exited prematurely: {insp.stdout} {insp.stderr}"
+              res = subprocess.run(
+                  ["/usr/bin/podman", "exec", "okd1-k3s", "k3s", "kubectl", "get", "--raw", "/readyz"],
+                  capture_output=True, text=True,
+              )
+              if res.returncode == 0 and res.stdout.strip() == "ok":
+                  api_ok = True
+                  print("okd1-k3s /readyz == ok!", flush=True)
+                  break
+              time.sleep(2)
+          assert api_ok, "okd1-k3s API did not become ready within 120s"
+
+          node_ready = False
+          for _ in range(45):
+              res = subprocess.run(
+                  ["/usr/bin/podman", "exec", "okd1-k3s", "k3s", "kubectl", "get", "nodes", "--no-headers"],
+                  capture_output=True, text=True,
+              )
+              if res.returncode == 0 and " Ready" in res.stdout:
+                  node_ready = True
+                  print("okd1-k3s node Ready:", res.stdout.strip(), flush=True)
+                  break
+              time.sleep(2)
+          assert node_ready, "okd1-k3s node did not reach Ready"
+
+          # 3. Start origin-console and verify it stays running and serves HTTP 200/302/303
+          launch_unit("okd1-console.service")
+          console_ok = False
+          for _ in range(30):
+              insp = subprocess.run(
+                  ["/usr/bin/podman", "inspect", "-f", "{{.State.Running}}", "okd1-console"],
+                  capture_output=True, text=True,
+              )
+              assert insp.returncode == 0 and insp.stdout.strip() == "true", f"okd1-console crashed/exited: {insp.stdout} {insp.stderr}"
+              try:
+                  conn = http.client.HTTPConnection("127.0.0.1", 19000, timeout=5)
+                  conn.request("GET", "/", headers={"Host": "okd.smoke.local"})
+                  resp = conn.getresponse()
+                  body = resp.read().decode("utf-8", errors="ignore")
+                  loc = resp.getheader("Location")
+                  conn.close()
+                  if resp.status == 200 and ("<html" in body.lower() or "console" in body.lower()):
+                      console_ok = True
+                      print(f"okd1-console HTTP {resp.status} verified ({len(body)} bytes)!", flush=True)
+                      break
+                  if resp.status in (302, 303) and loc:
+                      console_ok = True
+                      print(f"okd1-console HTTP {resp.status} OIDC redirect verified -> {loc}", flush=True)
+                      break
+              except Exception:
+                  time.sleep(1)
+          assert console_ok, "okd1-console did not serve HTTP 200/302/303 within 30s"
+
+          # Verify TLS proxy -> okd1-console as well
+          tls_conn = http.client.HTTPSConnection("127.0.0.1", 443, timeout=5, context=tls_ctx)
+          tls_conn.request("GET", "/", headers={"Host": "okd.smoke.local"})
+          tls_resp = tls_conn.getresponse()
+          tls_resp.read()
+          tls_conn.close()
+          assert tls_resp.status in (200, 302, 303), f"Unexpected TLS proxy console status: {tls_resp.status}"
+          print(f"Local TLS proxy -> okd1-console HTTP {tls_resp.status} verified!", flush=True)
+
+          # Verify console remains alive for 3s after serving first request
+          time.sleep(3)
+          insp = subprocess.run(
+              ["/usr/bin/podman", "inspect", "-f", "{{.State.Running}}", "okd1-console"],
+              capture_output=True, text=True,
+          )
+          assert insp.returncode == 0 and insp.stdout.strip() == "true", "okd1-console exited shortly after startup"
+          print("FULL-STACK ROOTFUL PODMAN SMOKE TEST PASSED (k3s + Dex + origin-console)!", flush=True)
+          PYEOF
 
       - name: Smoke-test real origin-console 4.17 static assets and CLI flags
         run: |

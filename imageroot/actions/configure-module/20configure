@@ -124,25 +124,17 @@ def _resolve_traefik_instance(node_id: str) -> str:
 def _sync_traefik_self_signed_ca(
     state_dir: Path,
     node_id: str,
-    lets_encrypt: bool,
 ) -> tuple[str | None, str]:
-    """Copy Traefik's default TLS certificate when Let's Encrypt is disabled.
+    """Copy local Traefik's self-signed TLS certificate for combined OIDC CA trust.
+
+    Always checks for Traefik's certificate (even when ``lets_encrypt=True``) so
+    ``okd.systemd._prepare_oidc_ca`` can build a combined CA bundle containing
+    both system root CAs (Let's Encrypt ISRG Root) and Traefik's self-signed
+    certificate while ACME provisioning completes.
 
     Returns ``(k3s_container_ca_path, host_console_ca_path)`` or ``(None, "")``.
-    ``okd.systemd.render_unit_files`` mirrors ``OKD_OIDC_CA_FILE`` into
-    ``state/k3s/oidc-ca.crt`` mounted at ``/etc/rancher/k3s/oidc-ca.crt``.
     """
     console_ca_host = state_dir / "console" / "oidc-ca.pem"
-
-    if lets_encrypt:
-        for path in (
-            console_ca_host,
-            state_dir / "k3s" / "oidc-ca.pem",
-            state_dir / "k3s" / "oidc-ca.crt",
-        ):
-            if path.exists():
-                path.unlink()
-        return None, ""
 
     traefik_inst = _resolve_traefik_instance(node_id)
     candidates: list[Path] = []
@@ -150,9 +142,9 @@ def _sync_traefik_self_signed_ca(
         t_state = Path("/home") / traefik_inst / ".config" / "state"
         candidates.extend(
             [
+                t_state / "selfsigned.crt",
                 t_state / "default-cert.pem",
                 t_state / "certificates" / "default-cert.pem",
-                t_state / "selfsigned.crt",
             ]
         )
 
@@ -166,7 +158,13 @@ def _sync_traefik_self_signed_ca(
     return None, ""
 
 
-def _load_ldap_domain(user_domain: str) -> dict[str, Any] | None:
+def _bind_domains(user_domain: str) -> None:
+    binder = getattr(agent, "bind_user_domains", None)
+    if callable(binder):
+        binder([user_domain] if user_domain else [])
+
+
+def _load_ldap_domain(user_domain: str, prev_user_domain: str = "") -> dict[str, Any] | None:
     if not user_domain:
         return None
     import agent.ldapproxy
@@ -175,6 +173,7 @@ def _load_ldap_domain(user_domain: str) -> dict[str, Any] | None:
     try:
         domain_cfg = lp.get_domain(user_domain)
     except KeyError:
+        _bind_domains(prev_user_domain)
         agent.set_status("validation-failed")
         json.dump(
             [
@@ -190,6 +189,7 @@ def _load_ldap_domain(user_domain: str) -> dict[str, Any] | None:
         sys.exit(2)
 
     if not domain_cfg:
+        _bind_domains(prev_user_domain)
         agent.set_status("validation-failed")
         json.dump(
             [
@@ -207,12 +207,6 @@ def _load_ldap_domain(user_domain: str) -> dict[str, Any] | None:
     cfg = dict(domain_cfg)
     cfg.setdefault("domain", user_domain)
     return cfg
-
-
-def _bind_domains(user_domain: str) -> None:
-    binder = getattr(agent, "bind_user_domains", None)
-    if callable(binder):
-        binder([user_domain] if user_domain else [])
 
 
 def _configure_server(
@@ -249,9 +243,11 @@ def _configure_server(
     nfs_enabled = bool(request.get("nfs_enabled", False))
     external_api_enabled = bool(request.get("external_api_enabled", False))
 
-    # Validate user_domain and bind before committing environment changes
-    ldap_cfg = _load_ldap_domain(user_domain)
+    # Bind user_domain BEFORE calling Ldapproxy().get_domain() to avoid NS8
+    # ldapproxy warnings; _load_ldap_domain restores prev_user_domain on error.
+    prev_user_domain = os.environ.get("OKD_USER_DOMAIN", "").strip()
     _bind_domains(user_domain)
+    ldap_cfg = _load_ldap_domain(user_domain, prev_user_domain=prev_user_domain)
 
     # Read / ensure secrets strictly in state_dir/secrets.env (NEVER agent.set_env)
     secrets = read_secrets(state_dir)
@@ -285,7 +281,6 @@ def _configure_server(
     k3s_oidc_ca_file, console_oidc_ca_file = _sync_traefik_self_signed_ca(
         state_dir=state_dir,
         node_id=node_id,
-        lets_encrypt=lets_encrypt,
     )
 
     ingress_http_port = int(os.environ["TCP_PORT_INGRESS_HTTP"])

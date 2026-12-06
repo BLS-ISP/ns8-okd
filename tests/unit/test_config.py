@@ -101,7 +101,7 @@ class TestK3sConfigs:
         assert cfg["node-ip"] == "10.5.4.1"
         assert cfg["advertise-address"] == "10.5.4.1"
         assert cfg["flannel-iface"] == "wg0"
-        assert cfg["flannel-backend"] == "host-gw"
+        assert cfg["flannel-backend"] == "vxlan"
         assert cfg["disable"] == ["traefik", "servicelb"]
         assert cfg["write-kubeconfig-mode"] == "0600"
         assert cfg["tls-san"] == [

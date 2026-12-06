@@ -94,14 +94,14 @@ class TestRenderUnitFiles:
         assert "--k8s-auth=oidc" not in console_text
         assert "--user-auth-oidc-ca-file" not in console_text
         assert "/console/oidc-client-secret:/etc/console/oidc-client-secret:ro,z" in console_text
-        assert "ExecStartPre=" in console_text
-        assert "/readyz" in console_text
+        assert "/readyz" not in console_text
         assert DEFAULT_IMAGES["console"] in console_text
 
         k3s_text = (systemd_dir / "okd1-k3s.service").read_text(encoding="utf-8")
         assert "--cgroupns=host" in k3s_text
         assert "--security-opt label=disable" in k3s_text
-        assert "-v /sys/fs/cgroup:/sys/fs/cgroup:rw" in k3s_text
+        assert "--mount type=bind,src=/sys/fs/cgroup,dst=/sys/fs/cgroup,bind-propagation=rshared" in k3s_text
+        assert "mount --make-rshared" in k3s_text
         assert "--tmpfs /run" in k3s_text
         assert "--tmpfs /var/run" in k3s_text
         assert "-v /lib/modules:/lib/modules:ro" in k3s_text
@@ -200,10 +200,34 @@ class TestRenderUnitFiles:
         assert "agent --config=/etc/rancher/k3s/agent-config.yaml" in agent_text
         assert "--cgroupns=host" in agent_text
         assert "--security-opt label=disable" in agent_text
+        assert "--mount type=bind,src=/sys/fs/cgroup,dst=/sys/fs/cgroup,bind-propagation=rshared" in agent_text
+        assert "mount --make-rshared" in agent_text
         assert "/kubelet:/var/lib/kubelet:rshared" in agent_text
         assert ":Z" not in agent_text
         assert "--pull=missing" in agent_text
         assert "--pull=always" not in agent_text
+
+    def test_combined_ca_bundle_merges_system_and_traefik(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        sys_ca = tmp_path / "ca-bundle.crt"
+        sys_ca.write_text("-----BEGIN CERTIFICATE-----\nISRG-ROOT\n-----END CERTIFICATE-----\n", encoding="utf-8")
+        traefik_ca = tmp_path / "selfsigned.crt"
+        traefik_ca.write_text("-----BEGIN CERTIFICATE-----\nTRAEFIK-SELF\n-----END CERTIFICATE-----\n", encoding="utf-8")
+
+        monkeypatch.setattr(systemd, "_SYSTEM_CA_PATHS", (sys_ca,))
+        combined = systemd._build_combined_ca_bundle(traefik_ca, system_ca_paths=(sys_ca,))
+        assert "ISRG-ROOT" in combined
+        assert "TRAEFIK-SELF" in combined
+
+        # Re-combining an already-combined bundle does not duplicate
+        already = tmp_path / "oidc-ca.crt"
+        already.write_text(combined, encoding="utf-8")
+        recombined = systemd._build_combined_ca_bundle(already, system_ca_paths=(sys_ca,))
+        assert recombined.count("ISRG-ROOT") == 1
+        assert recombined.count("TRAEFIK-SELF") == 1
 
     def test_render_unit_files_validation(self, tmp_path: Path) -> None:
         with pytest.raises(ValueError):
@@ -214,29 +238,80 @@ class TestRenderUnitFiles:
 
 class TestServiceLifecycle:
     def test_enable_and_restart_server_without_nfs(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        calls: list[list[str]] = []
+        events: list[object] = []
 
         def fake_run(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
-            calls.append(cmd)
+            events.append(cmd)
             return subprocess.CompletedProcess(cmd, 0, "", "")
 
+        def fake_wait(module_id: str, timeout_seconds: int = 180, poll_interval: float = 2.0) -> bool:
+            events.append(("wait_api", module_id, timeout_seconds))
+            return True
+
         monkeypatch.setattr(subprocess, "run", fake_run)
+        monkeypatch.setattr(systemd, "wait_for_api_ready", fake_wait)
         systemd.enable_and_restart_services("okd1", "server", nfs_enabled=False)
 
-        assert calls[0] == ["systemctl", "daemon-reload"]
-        assert ["systemctl", "disable", "--now", "okd1-nfs.service"] in calls
-        for svc in ("okd1-k3s.service", "okd1-dex.service", "okd1-console.service"):
-            assert ["systemctl", "enable", svc] in calls
-            assert ["systemctl", "restart", svc] in calls
+        assert events[0] == ["systemctl", "daemon-reload"]
+        assert ["systemctl", "disable", "--now", "okd1-nfs.service"] in events
+        wait_idx = events.index(("wait_api", "okd1", 180))
+        assert events.index(["systemctl", "restart", "okd1-k3s.service"]) < wait_idx
+        assert events.index(["systemctl", "restart", "okd1-dex.service"]) < wait_idx
+        assert events.index(["systemctl", "restart", "okd1-console.service"]) > wait_idx
 
     def test_enable_and_restart_server_with_nfs(self, monkeypatch: pytest.MonkeyPatch) -> None:
         mock_run = MagicMock(return_value=subprocess.CompletedProcess([], 0, "", ""))
         monkeypatch.setattr(subprocess, "run", mock_run)
+        monkeypatch.setattr(systemd, "wait_for_api_ready", lambda *a, **kw: True)
 
         systemd.enable_and_restart_services("okd1", "server", nfs_enabled=True)
         cmds = [call.args[0] for call in mock_run.call_args_list]
         assert ["systemctl", "enable", "okd1-nfs.service"] in cmds
         assert ["systemctl", "restart", "okd1-nfs.service"] in cmds
+
+    def test_enable_and_restart_server_api_not_ready_raises_with_diagnostics(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        def fake_run(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+            if cmd[0] == "podman" and cmd[1] == "logs":
+                return subprocess.CompletedProcess(cmd, 0, "k3s crash detail\n", "")
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        monkeypatch.setattr(subprocess, "run", fake_run)
+        monkeypatch.setattr(systemd, "wait_for_api_ready", lambda *a, **kw: False)
+
+        with pytest.raises(RuntimeError, match="did not become ready"):
+            systemd.enable_and_restart_services("okd1", "server", nfs_enabled=False, wait_api_timeout=30)
+
+        captured = capsys.readouterr()
+        assert "k3s crash detail" in captured.err
+
+    def test_restart_failure_dumps_diagnostics_before_raising(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        def fake_run(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+            if cmd == ["systemctl", "restart", "okd1-console.service"]:
+                return subprocess.CompletedProcess(cmd, 1, "", "Job failed")
+            if cmd[0] == "journalctl":
+                return subprocess.CompletedProcess(cmd, 0, "console journal err\n", "")
+            if cmd[0] == "podman" and cmd[1] == "logs":
+                return subprocess.CompletedProcess(cmd, 0, "bridge OIDC error\n", "")
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        monkeypatch.setattr(subprocess, "run", fake_run)
+        monkeypatch.setattr(systemd, "wait_for_api_ready", lambda *a, **kw: True)
+
+        with pytest.raises(subprocess.CalledProcessError):
+            systemd.enable_and_restart_services("okd1", "server", nfs_enabled=False)
+
+        captured = capsys.readouterr()
+        assert "Job failed" in captured.err
+        assert "console journal err" in captured.err
+        assert "bridge OIDC error" in captured.err
 
     def test_enable_and_restart_agent(self, monkeypatch: pytest.MonkeyPatch) -> None:
         mock_run = MagicMock(return_value=subprocess.CompletedProcess([], 0, "", ""))

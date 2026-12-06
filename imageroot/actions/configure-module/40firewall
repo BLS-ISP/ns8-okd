@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -12,6 +13,24 @@ elif os.environ.get("AGENT_INSTALL_DIR"):
     sys.path.insert(0, str(Path(os.environ["AGENT_INSTALL_DIR"]) / "pypkg"))
 
 import agent  # noqa: E402
+
+
+def _firewall_service_exists(service_name: str) -> bool:
+    """Return True if firewalld currently defines ``service_name``."""
+    if Path(f"/etc/firewalld/services/{service_name}.xml").is_file():
+        return True
+    try:
+        proc = subprocess.run(
+            ["firewall-cmd", "--permanent", "--get-services"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if proc.returncode == 0:
+            return service_name in proc.stdout.split()
+    except OSError:
+        pass
+    return False
 
 
 def main() -> None:
@@ -32,6 +51,8 @@ def main() -> None:
             replace_ports=True,
         )
     else:
+        if not _firewall_service_exists(service_name):
+            return
         try:
             agent.remove_public_service(service_name)
         except Exception as exc:

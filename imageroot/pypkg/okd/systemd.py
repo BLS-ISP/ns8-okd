@@ -3,17 +3,23 @@
 from __future__ import annotations
 
 import os
-import shutil
 import subprocess
+import sys
 from pathlib import Path
 from string import Template
 
 from okd import DEFAULT_IMAGES
 from okd.config import read_secrets, write_text_atomic
+from okd.k8s import wait_for_api_ready
 
 _SYSTEMD_TEMPLATES_DIR = Path(__file__).resolve().parents[2] / "templates" / "systemd"
 _NONROOT_UID = 1001
 _NONROOT_GID = 1001
+_SYSTEM_CA_PATHS: tuple[Path, ...] = (
+    Path("/etc/pki/tls/certs/ca-bundle.crt"),
+    Path("/etc/ssl/certs/ca-certificates.crt"),
+    Path("/etc/ssl/cert.pem"),
+)
 
 
 def _is_truthy(value: str | bool | None) -> bool:
@@ -64,16 +70,40 @@ def _render_template(template_name: str, mapping: dict[str, str]) -> str:
     return rendered.replace("\r\n", "\n").replace("\r", "\n")
 
 
-def _copy_if_different(src: Path, dst: Path) -> None:
-    if src.resolve() != dst.resolve():
-        shutil.copyfile(src, dst)
+def _build_combined_ca_bundle(
+    extra_ca_path: Path,
+    system_ca_paths: tuple[Path, ...] = _SYSTEM_CA_PATHS,
+) -> str:
+    """Combine host system root CAs with an extra Traefik self-signed certificate.
+
+    Allows OIDC clients (origin-console & kube-apiserver) to trust BOTH public
+    Let's Encrypt certificates and NS8 Traefik's self-signed fallback certificate
+    simultaneously without ``x509`` failures during ACME provisioning.
+    """
+    extra_text = extra_ca_path.read_text(encoding="utf-8").strip()
+    system_text = ""
+    for candidate in system_ca_paths:
+        if candidate.is_file():
+            try:
+                system_text = candidate.read_text(encoding="utf-8", errors="ignore").strip()
+                if system_text:
+                    break
+            except OSError:
+                continue
+
+    if not system_text:
+        return f"{extra_text}\n"
+    if extra_text in system_text or system_text in extra_text:
+        # Already combined (e.g. re-render pointing at existing combined bundle)
+        return f"{extra_text}\n" if len(extra_text) >= len(system_text) else f"{system_text}\n"
+    return f"{system_text}\n\n# NS8 Traefik certificate\n{extra_text}\n"
 
 
 def _prepare_oidc_ca(
     state_path: Path,
     oidc_ca_source: str,
 ) -> tuple[str, str, str]:
-    """Copy an explicit OIDC CA bundle for console & k3s when provided and present.
+    """Build combined OIDC CA bundles (system roots + Traefik cert) for console & k3s.
 
     Removes stale ``oidc-ca.crt`` files when ``oidc_ca_source`` is empty.
     Returns ``(k3s_ca_mount, console_ca_mount, console_ca_flag)``.
@@ -90,14 +120,14 @@ def _prepare_oidc_ca(
     if not src.is_file():
         return "", "", ""
 
+    bundle = _build_combined_ca_bundle(src)
+
     console_ca.parent.mkdir(parents=True, exist_ok=True)
-    _copy_if_different(src, console_ca)
-    _chmod_safe(console_ca, 0o644)
+    write_text_atomic(console_ca, bundle, mode=0o644)
     _chown_safe(console_ca)
 
     k3s_ca.parent.mkdir(parents=True, exist_ok=True)
-    _copy_if_different(src, k3s_ca)
-    _chmod_safe(k3s_ca, 0o644)
+    write_text_atomic(k3s_ca, bundle, mode=0o644)
 
     state_posix = state_path.as_posix()
     k3s_mount = f"-v {state_posix}/k3s/oidc-ca.crt:/etc/rancher/k3s/oidc-ca.crt:ro \\\n    "
@@ -231,21 +261,68 @@ def render_unit_files(
     return written
 
 
+def _dump_service_diagnostics(unit_name: str) -> None:
+    """Print systemd status, journalctl tail, and podman container logs to stderr."""
+    container_name = (
+        unit_name[: -len(".service")] if unit_name.endswith(".service") else unit_name
+    )
+    diagnostic_cmds = (
+        ["systemctl", "status", unit_name, "--no-pager"],
+        ["journalctl", "-u", unit_name, "-n", "40", "--no-pager"],
+        ["podman", "logs", "--tail", "40", container_name],
+    )
+    for cmd in diagnostic_cmds:
+        try:
+            proc = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                timeout=15,
+                check=False,
+            )
+            output = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()
+            if output:
+                print(f"--- {' '.join(cmd)} ---\n{output}", file=sys.stderr)
+        except (subprocess.SubprocessError, OSError):
+            continue
+
+
 def _run_systemctl(*args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        ["systemctl", *args],
+    cmd = ["systemctl", *args]
+    proc = subprocess.run(
+        cmd,
         capture_output=True,
         text=True,
-        check=check,
+        check=False,
     )
+    if check and proc.returncode != 0:
+        if proc.stderr and proc.stderr.strip():
+            print(f"systemctl error ({' '.join(cmd)}): {proc.stderr.strip()}", file=sys.stderr)
+        for arg in args:
+            if arg.endswith(".service"):
+                _dump_service_diagnostics(arg)
+                break
+        raise subprocess.CalledProcessError(
+            proc.returncode,
+            cmd,
+            output=proc.stdout,
+            stderr=proc.stderr,
+        )
+    return proc
 
 
 def enable_and_restart_services(
     module_id: str,
     role: str,
     nfs_enabled: bool = False,
+    wait_api_timeout: int = 180,
 ) -> None:
-    """Reload systemd, enable, and restart all active units for ``module_id``."""
+    """Reload systemd, enable, and restart all active units for ``module_id``.
+
+    For ``server`` role, starts ``k3s`` and ``dex`` first, waits for the k3s API
+    with fail-fast crash detection, and then starts ``console`` (and optional
+    ``nfs``). Dumps rich diagnostics to ``sys.stderr`` if any unit fails.
+    """
     mid = module_id.strip()
     if not mid:
         raise ValueError("module_id must not be empty")
@@ -257,15 +334,29 @@ def enable_and_restart_services(
     _run_systemctl("daemon-reload", check=True)
 
     if role_clean == "server":
-        services = [f"{mid}-k3s.service", f"{mid}-dex.service", f"{mid}-console.service"]
-        if nfs_enabled:
-            services.append(f"{mid}-nfs.service")
-        else:
+        if not nfs_enabled:
             _run_systemctl("disable", "--now", f"{mid}-nfs.service", check=False)
-    else:
-        services = [f"{mid}-k3s.service"]
 
-    for svc in services:
+        for svc in (f"{mid}-k3s.service", f"{mid}-dex.service"):
+            _run_systemctl("enable", svc, check=True)
+            _run_systemctl("restart", svc, check=True)
+
+        if wait_api_timeout > 0:
+            if not wait_for_api_ready(mid, timeout_seconds=wait_api_timeout, poll_interval=2.0):
+                _dump_service_diagnostics(f"{mid}-k3s.service")
+                raise RuntimeError(
+                    f"k3s API server for {mid} did not become ready within {wait_api_timeout}s"
+                )
+
+        post_ready_services = [f"{mid}-console.service"]
+        if nfs_enabled:
+            post_ready_services.append(f"{mid}-nfs.service")
+
+        for svc in post_ready_services:
+            _run_systemctl("enable", svc, check=True)
+            _run_systemctl("restart", svc, check=True)
+    else:
+        svc = f"{mid}-k3s.service"
         _run_systemctl("enable", svc, check=True)
         _run_systemctl("restart", svc, check=True)
 

@@ -14,6 +14,7 @@ elif os.environ.get("AGENT_INSTALL_DIR"):
 
 import agent  # noqa: E402
 import agent.tasks  # noqa: E402
+from okd.config import get_state_dir  # noqa: E402
 from okd.systemd import stop_and_remove_services  # noqa: E402
 from okd.traefik import remove_apps_dynamic_config  # noqa: E402
 
@@ -48,6 +49,47 @@ def _remove_podman_containers(module_id: str) -> None:
             stderr=subprocess.PIPE,
             text=True,
         )
+
+
+def _unmount_kubelet_dir(module_id: str) -> None:
+    """Lazily unmount `${STATE_DIR}/kubelet` rshared bind mount before module removal."""
+    kubelet_dir = get_state_dir(module_id) / "kubelet"
+    if not kubelet_dir.exists():
+        return
+    try:
+        mp = subprocess.run(
+            ["mountpoint", "-q", str(kubelet_dir)],
+            check=False,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        if mp.returncode == 0:
+            subprocess.run(
+                ["umount", "-l", str(kubelet_dir)],
+                check=False,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+    except OSError as exc:
+        print(f"Notice: could not unmount {kubelet_dir}: {exc}", file=sys.stderr)
+
+
+def _firewall_service_exists(service_name: str) -> bool:
+    if Path(f"/etc/firewalld/services/{service_name}.xml").is_file():
+        return True
+    try:
+        proc = subprocess.run(
+            ["firewall-cmd", "--permanent", "--get-services"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if proc.returncode == 0:
+            return service_name in proc.stdout.split()
+    except OSError:
+        pass
+    return False
 
 
 def _resolve_traefik_agent_id() -> str:
@@ -95,8 +137,11 @@ def _delete_traefik_routes(module_id: str) -> None:
 
 
 def _close_firewall_rule(module_id: str) -> None:
+    service_name = f"{module_id}-k8s-api"
+    if not _firewall_service_exists(service_name):
+        return
     try:
-        agent.remove_public_service(f"{module_id}-k8s-api")
+        agent.remove_public_service(service_name)
     except Exception as exc:
         print(f"Notice: firewall cleanup skipped: {exc}", file=sys.stderr)
 
@@ -116,6 +161,7 @@ def main() -> None:
 
     stop_and_remove_services(module_id=module_id)
     _remove_podman_containers(module_id)
+    _unmount_kubelet_dir(module_id)
     _unbind_user_domains()
 
     if role == "server":

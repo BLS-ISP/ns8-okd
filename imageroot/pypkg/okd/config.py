@@ -680,7 +680,7 @@ def build_k3s_server_config(
     }
     if flannel_iface and flannel_iface.strip():
         cfg["flannel-iface"] = flannel_iface.strip()
-        cfg["flannel-backend"] = "host-gw"
+        cfg["flannel-backend"] = "vxlan"
     return cfg
 
 
