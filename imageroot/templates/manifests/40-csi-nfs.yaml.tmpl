@@ -1,4 +1,4 @@
-# Managed by ns8-okd — CSI Driver NFS v4.9.0 & ReadWriteMany StorageClass
+# Managed by ns8-okd — CSI Driver NFS v4.13.6 & ReadWriteMany StorageClass
 apiVersion: helm.cattle.io/v1
 kind: HelmChart
 metadata:
@@ -7,7 +7,7 @@ metadata:
 spec:
   repo: https://raw.githubusercontent.com/kubernetes-csi/csi-driver-nfs/master/charts
   chart: csi-driver-nfs
-  version: "v4.9.0"
+  version: "v4.13.6"
   targetNamespace: kube-system
   valuesContent: |-
     driver:

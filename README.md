@@ -11,7 +11,7 @@
 ## Features
 
 - **1-Click Single-Node & Multi-Node Cluster:** Start on a single NS8 node (`server` role) and expand to additional NS8 cluster nodes (`agent` role) with one click in the NS8 UI over the existing NS8 WireGuard mesh (`wg0`).
-- **Authentic OKD Web Console:** Runs `quay.io/openshift/origin-console:4.17` backed by `k3s` (`v1.31.4-k3s1`) and OLM (`v0.46.0`) / OperatorHub.
+- **Authentic OKD Web Console:** Runs `quay.io/openshift/origin-console:4.22` backed by `k3s` (`v1.37.3-k3s1`) and OLM (`v0.46.0`) / OperatorHub.
 - **Native NS8 Traefik Integration:** Zero port 80/443 conflicts.
   - `https://<console-host>/` → OKD Web Console (automatic Let's Encrypt)
   - `https://<console-host>/dex` → Dex OIDC Identity Provider
@@ -48,11 +48,11 @@ Internet / LAN (80 / 443)
 │   └─ https://*.apps.okd.example.com/*  ──► 127.0.0.1:TCP_PORT_3    │
 │                                                                    │
 │  Rootfull Podman Systemd Services (zero host packages):            │
-│   ├─ okd1-k3s.service      (rancher/k3s:v1.31.4-k3s1, wg0, :6443)  │
+│   ├─ okd1-k3s.service      (rancher/k3s:v1.37.3-k3s1, wg0, :6443)  │
 │   │    └─ CoreDNS, local-path, ingress-nginx, OLM, csi-driver-nfs  │
-│   ├─ okd1-dex.service      (dexidp/dex:v2.41.1 -> local/ldapproxy) │
-│   ├─ okd1-console.service  (openshift/origin-console:4.17)         │
-│   └─ okd1-nfs.service      (optional izdock/nfs-ganesha:15.12-23)  │
+│   ├─ okd1-dex.service      (dexidp/dex:v2.46.1-distroless -> ldap) │
+│   ├─ okd1-console.service  (openshift/origin-console:4.22)         │
+│   └─ okd1-nfs.service      (optional izdock/nfs-ganesha:15.12-25)  │
 └─────────────────────────────┬──────────────────────────────────────┘
                               │ NS8 WireGuard Mesh (wg0)
               ┌───────────────┴───────────────┐
@@ -67,10 +67,10 @@ Internet / LAN (80 / 443)
 
 | Component | Image | NS8 Env Variable |
 |---|---|---|
-| Kubernetes Engine | `docker.io/rancher/k3s:v1.31.4-k3s1` | `K3S_IMAGE` |
-| OKD Web Console | `quay.io/openshift/origin-console:4.17` | `ORIGIN_CONSOLE_IMAGE` |
-| OIDC Provider | `ghcr.io/dexidp/dex:v2.41.1` | `DEX_IMAGE` |
-| Shared NFS (optional) | `docker.io/izdock/nfs-ganesha:15.12-23` | `NFS_GANESHA_IMAGE` |
+| Kubernetes Engine | `docker.io/rancher/k3s:v1.37.3-k3s1` | `K3S_IMAGE` |
+| OKD Web Console | `quay.io/openshift/origin-console:4.22` | `ORIGIN_CONSOLE_IMAGE` |
+| OIDC Provider | `ghcr.io/dexidp/dex:v2.46.1-distroless` | `DEX_IMAGE` |
+| Shared NFS (optional) | `docker.io/izdock/nfs-ganesha:15.12-25` | `NFS_GANESHA_IMAGE` |
 
 ---
 

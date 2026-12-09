@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. 1.0.2 or 1.0.2-testing.1)"
+        description: "Release tag (e.g. 1.1.0 or 1.1.0-testing.1)"
         required: true
         type: string
 
@@ -104,10 +104,10 @@ jobs:
               "org.nethserver.tcp-ports-demand": "5",
               "org.nethserver.authorizations": "traefik@any:routeadm node:fwadm cluster:accountconsumer",
               "org.nethserver.images": (
-                  "docker.io/rancher/k3s:v1.31.4-k3s1 "
-                  "quay.io/openshift/origin-console:4.17 "
-                  "ghcr.io/dexidp/dex:v2.41.1 "
-                  "docker.io/izdock/nfs-ganesha:15.12-23"
+                  "docker.io/rancher/k3s:v1.37.3-k3s1 "
+                  "quay.io/openshift/origin-console:4.22 "
+                  "ghcr.io/dexidp/dex:v2.46.1-distroless "
+                  "docker.io/izdock/nfs-ganesha:15.12-25"
               ),
           }
           for key, value in expected.items():
@@ -212,10 +212,10 @@ jobs:
                   "org.nethserver.tcp-ports-demand": "5",
                   "org.nethserver.authorizations": "traefik@any:routeadm node:fwadm cluster:accountconsumer",
                   "org.nethserver.images": (
-                      "docker.io/rancher/k3s:v1.31.4-k3s1 "
-                      "quay.io/openshift/origin-console:4.17 "
-                      "ghcr.io/dexidp/dex:v2.41.1 "
-                      "docker.io/izdock/nfs-ganesha:15.12-23"
+                      "docker.io/rancher/k3s:v1.37.3-k3s1 "
+                      "quay.io/openshift/origin-console:4.22 "
+                      "ghcr.io/dexidp/dex:v2.46.1-distroless "
+                      "docker.io/izdock/nfs-ganesha:15.12-25"
                   ),
               },
           }

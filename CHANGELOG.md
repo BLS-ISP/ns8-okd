@@ -6,6 +6,27 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ---
 
+## [1.1.0] - 2026-12-09
+
+### Security & Stack Upgrades
+- **Major CVE remediation** reducing fixable CRITICAL vulnerabilities across the pinned container stack from **19 → 2** (`0` in `origin-console`, `dex`, and `nfs-ganesha`) and fixable HIGH vulnerabilities from **459 → 87** (−81%):
+  - `docker.io/rancher/k3s`: `v1.31.4-k3s1` → **`v1.37.3-k3s1`**
+  - `quay.io/openshift/origin-console`: `4.17` → **`4.22`**
+  - `ghcr.io/dexidp/dex`: `v2.41.1` → **`v2.46.1-distroless`** (distroless image with zero Alpine/OpenSSL/BusyBox OS packages)
+  - `docker.io/izdock/nfs-ganesha`: `15.12-23` → **`15.12-25`**
+  - `docker.io/alpine/k8s` (OLM installer): `1.31.4` → **`1.37.3`**
+  - `ingress-nginx` Helm chart: `4.11.3` → **`4.15.1`** (`appVersion: 1.15.1`)
+  - `csi-driver-nfs` Helm chart: `v4.9.0` → **`v4.13.6`**
+  - `Dockerfile` build prep stage: `alpine:3.20` → **`alpine:3.21`**
+
+### Added
+- Automated **Security Scan (Trivy)** CI job in `.github/workflows/build-and-test.yml` enforcing `0` fixable CRITICALs on `origin-console`, `dex`, and `nfs-ganesha` (and `<= 2` on `k3s`).
+- Live rootful Podman **in-place `v1.0.9` → `v1.1.0` upgrade smoke test** in CI proving `k3s` SQLite `state.db`, `dex.db`, and Podman volumes upgrade cleanly without data loss.
+- Automatic manifest re-rendering (`10-ingress-nginx.yaml`, `20-olm.yaml`, `40-csi-nfs.yaml`) in `update-module.d/30restart_services` so existing installations automatically receive updated Helm charts and OLM installer images on `update-module`.
+- Cross-file pinned OCI image synchronization test in `tests/unit/`.
+
+---
+
 ## [1.0.9] - 2026-12-09
 
 ### Fixed

@@ -16,7 +16,7 @@ COPY ui/src ./src
 RUN npm run build
 
 # Stage 2: Normalize imageroot (strip CRLF, clean pycache, enforce chmod +x)
-FROM docker.io/library/alpine:3.20 AS imageroot-prep
+FROM docker.io/library/alpine:3.21 AS imageroot-prep
 COPY imageroot /imageroot
 RUN find /imageroot -name "__pycache__" -type d -exec rm -rf {} + && \
     find /imageroot -name "*.pyc" -delete && \
@@ -40,6 +40,6 @@ LABEL org.opencontainers.image.source="https://github.com/BLS-ISP/ns8-okd" \
       org.nethserver.rootfull="1" \
       org.nethserver.max-per-node="1" \
       org.nethserver.min-core="3.0.0" \
-      org.nethserver.images="docker.io/rancher/k3s:v1.31.4-k3s1 quay.io/openshift/origin-console:4.17 ghcr.io/dexidp/dex:v2.41.1 docker.io/izdock/nfs-ganesha:15.12-23"
+      org.nethserver.images="docker.io/rancher/k3s:v1.37.3-k3s1 quay.io/openshift/origin-console:4.22 ghcr.io/dexidp/dex:v2.46.1-distroless docker.io/izdock/nfs-ganesha:15.12-25"
 
 ENTRYPOINT ["/"]

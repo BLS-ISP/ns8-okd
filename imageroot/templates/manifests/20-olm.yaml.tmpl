@@ -50,7 +50,7 @@ spec:
       restartPolicy: OnFailure
       containers:
         - name: install-olm
-          image: docker.io/alpine/k8s:1.31.4
+          image: docker.io/alpine/k8s:1.37.3
           imagePullPolicy: IfNotPresent
           command:
             - /bin/sh

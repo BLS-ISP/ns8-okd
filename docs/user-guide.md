@@ -112,7 +112,7 @@ By default, Dex provides the local `admin` account (`staticPasswords`). You can 
 By default, every cluster includes `local-path` (`ReadWriteOnce`) for single-node persistent volumes. To share persistent volumes across pods scheduled on **different nodes** (`ReadWriteMany`):
 
 1. Enable **Shared NFS Storage (`okd-nfs-rwx`)** in **OKD → Settings** and click **Save**.
-2. `ns8-okd` starts a containerized userspace NFSv4 server (`nfs-ganesha`) bound **strictly to the Control Plane's WireGuard IP (`${WG_IP}:${TCP_PORT_NFS}`)** and auto-deploys Kubernetes **`csi-driver-nfs` (`v4.9.0`)** plus the `okd-nfs-rwx` `StorageClass`.
+2. `ns8-okd` starts a containerized userspace NFSv4 server (`nfs-ganesha`) bound **strictly to the Control Plane's WireGuard IP (`${WG_IP}:${TCP_PORT_NFS}`)** and auto-deploys Kubernetes **`csi-driver-nfs` (`v4.13.6`)** plus the `okd-nfs-rwx` `StorageClass`.
 3. Request an RWX volume in any namespace:
 
 ```yaml

@@ -35,10 +35,10 @@ done < <(env | sort)
 
 if [[ "${#images_to_pull[@]}" -eq 0 ]]; then
     # Fallback to pinned default images if env vars were not populated
-    add_image "docker.io/rancher/k3s:v1.31.4-k3s1"
-    add_image "quay.io/openshift/origin-console:4.17"
-    add_image "ghcr.io/dexidp/dex:v2.41.1"
-    add_image "docker.io/izdock/nfs-ganesha:15.12-23"
+    add_image "docker.io/rancher/k3s:v1.37.3-k3s1"
+    add_image "quay.io/openshift/origin-console:4.22"
+    add_image "ghcr.io/dexidp/dex:v2.46.1-distroless"
+    add_image "docker.io/izdock/nfs-ganesha:15.12-25"
 fi
 
 for image in "${images_to_pull[@]}"; do

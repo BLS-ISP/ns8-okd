@@ -146,7 +146,7 @@ class TestRenderUnitFiles:
         env["OKD_OIDC_CA_FILE"] = str(ca_src)
         env["OKD_BIND_IP"] = "10.5.4.2"
         env["OKD_TRAEFIK_WG_IP"] = "10.5.4.1"
-        env["NFS_GANESHA_IMAGE"] = "docker.io/izdock/nfs-ganesha:15.12-23"
+        env["NFS_GANESHA_IMAGE"] = "docker.io/izdock/nfs-ganesha:15.12-25"
 
         state_dir = tmp_path / "state"
         systemd_dir = tmp_path / "systemd"
@@ -202,7 +202,7 @@ class TestRenderUnitFiles:
         assert "/ganesha/ganesha.conf:/etc/ganesha/ganesha.conf:ro,z" in nfs_text
         assert "--pull=missing" in nfs_text
         assert "--pull=always" not in nfs_text
-        assert "docker.io/izdock/nfs-ganesha:15.12-23" in nfs_text
+        assert "docker.io/izdock/nfs-ganesha:15.12-25" in nfs_text
 
     def test_render_agent_units_cleans_server_units(
         self,

@@ -346,6 +346,7 @@ class TestGaneshaAndManifests:
         assert 'disable-ipv6: "true"' in ingress_text
         assert 'healthCheckHost: "127.0.0.1"' in ingress_text
         ingress_doc = yaml.safe_load(ingress_text)
+        assert ingress_doc["spec"]["version"] == "4.15.1"
         ingress_vals = yaml.safe_load(ingress_doc["spec"]["valuesContent"])
         assert ingress_vals["controller"]["livenessProbe"]["httpGet"]["host"] == "127.0.0.1"
         assert ingress_vals["controller"]["readinessProbe"]["httpGet"]["host"] == "127.0.0.1"
@@ -362,7 +363,7 @@ class TestGaneshaAndManifests:
         assert "v0.46.0" in olm_text
         assert "backoffLimit: 10" in olm_text
         assert "imagePullPolicy: IfNotPresent" in olm_text
-        assert "docker.io/alpine/k8s:1.31.4" in olm_text
+        assert "docker.io/alpine/k8s:1.37.3" in olm_text
         assert "pipefail" not in olm_text
         assert "$${" not in olm_text
 
@@ -371,7 +372,7 @@ class TestGaneshaAndManifests:
         assert '"Domain Admins"' in rbac_text
 
         nfs_text = (tmp_path / "k3s/server/manifests/40-csi-nfs.yaml").read_text(encoding="utf-8")
-        assert 'version: "v4.9.0"' in nfs_text
+        assert 'version: "v4.13.6"' in nfs_text
         assert "name: okd-nfs-provisioner-secret" in nfs_text
         assert 'mountOptions: "nfsvers=4.1,port=20004"' in nfs_text
         assert "csi.storage.k8s.io/provisioner-secret-name: okd-nfs-provisioner-secret" in nfs_text

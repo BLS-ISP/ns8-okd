@@ -39,12 +39,12 @@
 | Komponente | Image / Technologie | Rolle & Ressourcenbedarf |
 |---|---|---|
 | **NS8 Module Agent** | Python 3.11+ (`agent` SDK), Bash | Lifecycle-Actions, Redis-State, Traefik/FW/LDAP-Integration |
-| **Kubernetes Engine** | `docker.io/rancher/k3s:v1.31.4-k3s1` | Control-Plane (`server`) oder Worker (`agent`) im privilegierten Podman-Container; `--disable=traefik --disable=servicelb` |
-| **OKD Web Console** | `quay.io/openshift/origin-console:4.17` | Echte OKD/OpenShift-Weboberfläche (`--k8s-mode=off-cluster`, `--user-auth=oidc`, `--k8s-auth=oidc`) |
-| **OIDC Identity Provider** | `ghcr.io/dexidp/dex:v2.41.1` | Lokaler Admin-Login + optionaler NS8-LDAP/AD-Connector (`ldapproxy`) |
-| **Cluster Ingress Controller** | `ingress-nginx` (via k3s HelmChart-Manifest) | Läuft im Cluster, lauscht ausschließlich auf `127.0.0.1:${TCP_PORT_INGRESS_HTTP}` (kein Port-80/443-Konflikt) |
-| **Operator Lifecycle Manager** | OLM `v0.46.0` (k3s Auto-Deploy Manifest via `docker.io/alpine/k8s:1.31.4`) | OperatorHub + Operator-Management in der OKD Console |
-| **Shared Storage (optional)** | Userspace `docker.io/izdock/nfs-ganesha:15.12-23` + `csi-driver-nfs` `v4.9.0` | `ReadWriteMany` (`okd-nfs-rwx`) über WireGuard ohne Host-Pakete |
+| **Kubernetes Engine** | `docker.io/rancher/k3s:v1.37.3-k3s1` | Control-Plane (`server`) oder Worker (`agent`) im privilegierten Podman-Container; `--disable=traefik --disable=servicelb` |
+| **OKD Web Console** | `quay.io/openshift/origin-console:4.22` | Echte OKD/OpenShift-Weboberfläche (`--k8s-mode=off-cluster`, `--user-auth=oidc`) |
+| **OIDC Identity Provider** | `ghcr.io/dexidp/dex:v2.46.1-distroless` | Lokaler Admin-Login + optionaler NS8-LDAP/AD-Connector (`ldapproxy`, distroless) |
+| **Cluster Ingress Controller** | `ingress-nginx` `4.15.1` (via k3s HelmChart-Manifest) | Läuft im Cluster, lauscht ausschließlich auf `127.0.0.1:${TCP_PORT_INGRESS_HTTP}` (kein Port-80/443-Konflikt) |
+| **Operator Lifecycle Manager** | OLM `v0.46.0` (k3s Auto-Deploy Manifest via `docker.io/alpine/k8s:1.37.3`) | OperatorHub + Operator-Management in der OKD Console |
+| **Shared Storage (optional)** | Userspace `docker.io/izdock/nfs-ganesha:15.12-25` + `csi-driver-nfs` `v4.13.6` | `ReadWriteMany` (`okd-nfs-rwx`) über WireGuard ohne Host-Pakete |
 | **Cockpit Frontend UI** | Vue 2, `@nethserver/ns8-ui-lib`, `@carbon/vue`, `@carbon/icons-vue`, VueI18n (DE/EN) | Standardkonforme NS8-Weboberfläche (Status, Nodes, Settings) |
 | **CI/CD & Packaging** | `buildah` (`build-images.sh`), GitHub Actions, Robot Framework, `pytest` | Build nach `ghcr.io`, NS8-Software-Repo-Metadaten, E2E-Tests |
 

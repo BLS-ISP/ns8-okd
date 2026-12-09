@@ -16,7 +16,9 @@ elif os.environ.get("AGENT_INSTALL_DIR"):
 from okd.config import (  # noqa: E402
     SECRETS_KEYS,
     get_state_dir,
+    parse_admin_groups,
     read_secrets,
+    render_manifests,
     write_secrets,
 )
 from okd.k8s import reconcile_failed_bootstrap_workloads  # noqa: E402
@@ -237,6 +239,74 @@ def _migrate_legacy_state_dirs(module_id: str, state_dir: Path) -> None:
         legacy_kubelet.mkdir(parents=True, exist_ok=True)
 
 
+def _refresh_server_manifests(
+    state_dir: Path,
+    merged_env: dict[str, str],
+    nfs_enabled: bool,
+) -> None:
+    """Re-render k3s auto-deploy manifests so module upgrades update HelmCharts & OLM."""
+    host = merged_env.get("OKD_HOST", "").strip().lower().rstrip(".")
+    raw_http_port = merged_env.get("TCP_PORT_INGRESS_HTTP", "").strip()
+    if not host or not raw_http_port:
+        print(
+            "Notice: skipping manifest refresh during upgrade (OKD_HOST or TCP_PORT_INGRESS_HTTP missing).",
+            file=sys.stderr,
+        )
+        return
+
+    try:
+        ingress_http_port = int(raw_http_port)
+    except ValueError:
+        print(
+            f"Notice: skipping manifest refresh (invalid TCP_PORT_INGRESS_HTTP={raw_http_port!r}).",
+            file=sys.stderr,
+        )
+        return
+
+    raw_https_port = (
+        merged_env.get("TCP_PORT_INGRESS_HTTPS") or merged_env.get("TCP_PORT_RESERVED") or ""
+    ).strip()
+    ingress_https_port: int | None = None
+    if raw_https_port:
+        try:
+            parsed_https = int(raw_https_port)
+            if parsed_https > 0:
+                ingress_https_port = parsed_https
+        except ValueError:
+            ingress_https_port = None
+
+    raw_nfs_port = merged_env.get("TCP_PORT_NFS", "").strip()
+    try:
+        nfs_port = int(raw_nfs_port) if raw_nfs_port else 2049
+    except ValueError:
+        nfs_port = 2049
+
+    local_admin_user = merged_env.get("LOCAL_ADMIN_USER", "admin").strip() or "admin"
+    local_admin_email = f"{local_admin_user}@{host}"
+    user_domain = merged_env.get("OKD_USER_DOMAIN", "").strip()
+    admin_groups = parse_admin_groups(
+        admin_groups=merged_env.get("OKD_ADMIN_GROUPS"),
+        admin_group=merged_env.get("OKD_ADMIN_GROUP"),
+        default="Domain Admins",
+    )
+    primary_admin_group = admin_groups[0] if admin_groups else ""
+    wg_ip = merged_env.get("WG_IP", "").strip()
+    ingress_bind_ip = merged_env.get("OKD_BIND_IP", "127.0.0.1").strip() or "127.0.0.1"
+
+    render_manifests(
+        state_dir=state_dir,
+        ingress_http_port=ingress_http_port,
+        admin_email=local_admin_email,
+        admin_group=primary_admin_group if (user_domain and primary_admin_group) else None,
+        admin_groups=admin_groups if user_domain else [],
+        nfs_enabled=nfs_enabled,
+        wg_ip=wg_ip,
+        nfs_port=nfs_port,
+        ingress_https_port=ingress_https_port,
+        ingress_bind_ip=ingress_bind_ip,
+    )
+
+
 def main() -> None:
     module_id = os.environ.get("MODULE_ID", "").strip()
     if not module_id:
@@ -271,6 +341,9 @@ def main() -> None:
 
     # Ensure firewalld trusts k3s pod/service CIDRs BEFORE restarting k3s
     _ensure_k3s_firewalld_trust()
+
+    if role == "server":
+        _refresh_server_manifests(state_dir, merged_env, nfs_enabled)
 
     render_unit_files(
         module_id=module_id,

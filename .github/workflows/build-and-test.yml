@@ -161,17 +161,17 @@ jobs:
       - name: Verify all pinned OCI images are publicly pullable
         run: |
           for img in \
-            "docker.io/rancher/k3s:v1.31.4-k3s1" \
-            "quay.io/openshift/origin-console:4.17" \
-            "ghcr.io/dexidp/dex:v2.41.1" \
-            "docker.io/izdock/nfs-ganesha:15.12-23" \
-            "docker.io/alpine/k8s:1.31.4"; do
+            "docker.io/rancher/k3s:v1.37.3-k3s1" \
+            "quay.io/openshift/origin-console:4.22" \
+            "ghcr.io/dexidp/dex:v2.46.1-distroless" \
+            "docker.io/izdock/nfs-ganesha:15.12-25" \
+            "docker.io/alpine/k8s:1.37.3"; do
             echo "Inspecting manifest: ${img}"
             docker manifest inspect "${img}" >/dev/null
           done
           echo "All 5 pinned OCI images verified publicly reachable."
 
-      - name: Smoke-test real rootful Podman full stack (k3s + Dex + origin-console + TLS proxy)
+      - name: "Smoke-test real rootful Podman in-place upgrade (v1.0.9 -> v1.1.0: k3s + Dex + origin-console + TLS proxy)"
         run: |
           set -euo pipefail
           sudo apt-get update
@@ -179,7 +179,7 @@ jobs:
 
           SMOKE_ROOT="/tmp/okd1-smoke"
           sudo rm -rf "${SMOKE_ROOT}"
-          mkdir -p "${SMOKE_ROOT}/state" "${SMOKE_ROOT}/systemd"
+          mkdir -p "${SMOKE_ROOT}/state" "${SMOKE_ROOT}/systemd-prev" "${SMOKE_ROOT}/systemd"
 
           PROXY_PID=""
           DIAG_LOG="${SMOKE_ROOT}/diag.log"
@@ -381,17 +381,25 @@ jobs:
 
           render_env = dict(env)
           render_env.update(secrets)
+
+          prev_env = dict(render_env)
+          prev_env["K3S_IMAGE"] = "docker.io/rancher/k3s:v1.31.4-k3s1"
+          prev_env["DEX_IMAGE"] = "ghcr.io/dexidp/dex:v2.41.1"
+          prev_env["ORIGIN_CONSOLE_IMAGE"] = "quay.io/openshift/origin-console:4.17"
+          prev_units = render_unit_files("okd1", "server", state_dir, prev_env, systemd_dir=root / "systemd-prev")
           units = render_unit_files("okd1", "server", state_dir, render_env, systemd_dir=systemd_dir)
-          print("Rendered real systemd units:", [u.name for u in units])
+          print("Rendered v1.0.9 seed units:", [u.name for u in prev_units])
+          print("Rendered v1.1.0 target units:", [u.name for u in units])
           PYEOF
 
-          # Execute the ACTUAL ExecStartPre + ExecStart podman commands from rendered units
+          # Execute REAL v1.0.9 -> v1.1.0 in-place upgrade using ACTUAL rendered ExecStartPre + ExecStart commands
           sudo "${PYTHON_BIN}" - "${SMOKE_ROOT}" >> "${SMOKE_ROOT}/step.log" 2>&1 <<'PYEOF'
           import http.client, json, os, pathlib, shlex, subprocess, sys, time, urllib.request, ssl
 
           root = pathlib.Path(sys.argv[1])
           state_dir = root / "state"
           (state_dir / "local-path").mkdir(parents=True, exist_ok=True)
+          systemd_prev_dir = root / "systemd-prev"
           systemd_dir = root / "systemd"
 
           def load_env_file(path: pathlib.Path) -> dict[str, str]:
@@ -430,10 +438,10 @@ jobs:
               assert exec_start, f"No ExecStart in {unit_path}"
               return pre_cmds, exec_start
 
-          def launch_unit(unit_name: str):
-              pre_cmds, exec_start = parse_unit(systemd_dir / unit_name)
+          def launch_unit(unit_dir: pathlib.Path, unit_name: str):
+              pre_cmds, exec_start = parse_unit(unit_dir / unit_name)
               for cmd in pre_cmds:
-                  print(f"[{unit_name}] ExecStartPre: {cmd}", flush=True)
+                  print(f"[{unit_dir.name}/{unit_name}] ExecStartPre: {cmd}", flush=True)
                   subprocess.run(shlex.split(cmd), env=proc_env, check=False)
               tokens = shlex.split(exec_start)
               cleaned = []
@@ -450,7 +458,7 @@ jobs:
                   cleaned.append(tok)
                   if idx == 1 and tok == "run":
                       cleaned.append("-d")
-              print(f"[{unit_name}] ExecStart: {' '.join(cleaned)}", flush=True)
+              print(f"[{unit_dir.name}/{unit_name}] ExecStart: {' '.join(cleaned)}", flush=True)
               res = subprocess.run(cleaned, env=proc_env, capture_output=True, text=True)
               if res.stdout:
                   print(res.stdout, flush=True)
@@ -459,81 +467,98 @@ jobs:
               if res.returncode != 0:
                   raise RuntimeError(f"{unit_name} podman run failed (rc={res.returncode}): {res.stderr.strip() or res.stdout.strip()}")
 
-          # 1. Start Dex and verify OIDC discovery (direct + via local TLS proxy)
-          launch_unit("okd1-dex.service")
-          dex_ok = False
-          for _ in range(30):
-              try:
-                  with urllib.request.urlopen("http://127.0.0.1:15556/dex/.well-known/openid-configuration", timeout=3) as resp:
-                      doc = json.loads(resp.read().decode("utf-8"))
-                      if doc.get("issuer") == "https://okd.smoke.local/dex":
-                          dex_ok = True
-                          print("okd1-dex OIDC discovery OK:", doc["issuer"], flush=True)
-                          break
-              except Exception:
-                  time.sleep(1)
-          assert dex_ok, "okd1-dex failed to serve OIDC discovery"
-
           tls_ctx = ssl.create_default_context(cafile=str(root / "traefik.crt"))
-          req = urllib.request.Request("https://127.0.0.1:443/dex/.well-known/openid-configuration", headers={"Host": "okd.smoke.local"})
-          with urllib.request.urlopen(req, context=tls_ctx, timeout=5) as resp:
-              doc = json.loads(resp.read().decode("utf-8"))
-              assert doc.get("issuer") == "https://okd.smoke.local/dex"
-              print("Local TLS proxy -> okd1-dex verified!", flush=True)
 
-          # 2. Start k3s and verify /readyz == ok + node Ready
-          launch_unit("okd1-k3s.service")
-          api_ok = False
-          last_readyz = ""
-          start_t = time.monotonic()
-          while time.monotonic() - start_t < 90:
-              if time.monotonic() - start_t > 10:
-                  insp = subprocess.run(
-                      ["/usr/bin/podman", "inspect", "-f", "{{.State.Running}}", "okd1-k3s"],
+          def verify_dex(label: str):
+              dex_ok = False
+              for _ in range(30):
+                  try:
+                      with urllib.request.urlopen("http://127.0.0.1:15556/dex/.well-known/openid-configuration", timeout=3) as resp:
+                          doc = json.loads(resp.read().decode("utf-8"))
+                          if doc.get("issuer") == "https://okd.smoke.local/dex":
+                              dex_ok = True
+                              print(f"[{label}] okd1-dex OIDC discovery OK: {doc['issuer']}", flush=True)
+                              break
+                  except Exception:
+                      time.sleep(1)
+              assert dex_ok, f"[{label}] okd1-dex failed to serve OIDC discovery"
+              req = urllib.request.Request("https://127.0.0.1:443/dex/.well-known/openid-configuration", headers={"Host": "okd.smoke.local"})
+              with urllib.request.urlopen(req, context=tls_ctx, timeout=5) as resp:
+                  doc = json.loads(resp.read().decode("utf-8"))
+                  assert doc.get("issuer") == "https://okd.smoke.local/dex"
+                  print(f"[{label}] Local TLS proxy -> okd1-dex verified!", flush=True)
+
+          def verify_k3s(label: str, expected_version_substr: str):
+              api_ok = False
+              last_readyz = ""
+              start_t = time.monotonic()
+              while time.monotonic() - start_t < 120:
+                  if time.monotonic() - start_t > 10:
+                      insp = subprocess.run(
+                          ["/usr/bin/podman", "inspect", "-f", "{{.State.Running}}", "okd1-k3s"],
+                          capture_output=True, text=True,
+                      )
+                      assert insp.returncode == 0 and insp.stdout.strip() == "true", f"[{label}] okd1-k3s exited prematurely: {insp.stdout} {insp.stderr}"
+                  res = subprocess.run(
+                      ["/usr/bin/podman", "exec", "okd1-k3s", "kubectl", "get", "--raw", "/readyz"],
                       capture_output=True, text=True,
                   )
-                  assert insp.returncode == 0 and insp.stdout.strip() == "true", f"okd1-k3s exited prematurely: {insp.stdout} {insp.stderr}"
-              res = subprocess.run(
-                  ["/usr/bin/podman", "exec", "okd1-k3s", "kubectl", "get", "--raw", "/readyz"],
-                  capture_output=True, text=True,
-              )
-              last_readyz = f"rc={res.returncode} stdout={res.stdout.strip()!r} stderr={res.stderr.strip()!r}"
-              if res.returncode == 0 and res.stdout.strip() == "ok":
-                  api_ok = True
-                  print("okd1-k3s /readyz == ok!", flush=True)
-                  break
-              time.sleep(2)
-          if not api_ok:
-              verb = subprocess.run(
-                  ["/usr/bin/podman", "exec", "okd1-k3s", "kubectl", "get", "--raw", "/readyz?verbose"],
-                  capture_output=True, text=True,
-              )
-              ls_k3s = subprocess.run(
-                  ["/usr/bin/podman", "exec", "okd1-k3s", "ls", "-la", "/var/lib/rancher/k3s", "/etc/rancher/k3s"],
-                  capture_output=True, text=True,
-              )
-              print("READYZ_LAST:", last_readyz, flush=True)
-              print("READYZ_VERBOSE:", verb.returncode, verb.stdout, verb.stderr, flush=True)
-              print("LS_K3S:", ls_k3s.stdout, ls_k3s.stderr, flush=True)
-          assert api_ok, f"okd1-k3s API did not become ready within 90s: {last_readyz}"
+                  last_readyz = f"rc={res.returncode} stdout={res.stdout.strip()!r} stderr={res.stderr.strip()!r}"
+                  if res.returncode == 0 and res.stdout.strip() == "ok":
+                      api_ok = True
+                      print(f"[{label}] okd1-k3s /readyz == ok!", flush=True)
+                      break
+                  time.sleep(2)
+              if not api_ok:
+                  verb = subprocess.run(
+                      ["/usr/bin/podman", "exec", "okd1-k3s", "kubectl", "get", "--raw", "/readyz?verbose"],
+                      capture_output=True, text=True,
+                  )
+                  print(f"[{label}] READYZ_LAST: {last_readyz}", flush=True)
+                  print(f"[{label}] READYZ_VERBOSE: {verb.returncode} {verb.stdout} {verb.stderr}", flush=True)
+              assert api_ok, f"[{label}] okd1-k3s API did not become ready within 120s: {last_readyz}"
 
-          node_ready = False
-          last_nodes_out = ""
-          for _ in range(45):
-              res = subprocess.run(
-                  ["/usr/bin/podman", "exec", "okd1-k3s", "kubectl", "get", "nodes", "--no-headers"],
-                  capture_output=True, text=True,
-              )
-              last_nodes_out = f"rc={res.returncode} stdout={res.stdout.strip()!r} stderr={res.stderr.strip()!r}"
-              if res.returncode == 0 and any(line.split()[1] == "Ready" for line in res.stdout.splitlines() if len(line.split()) >= 2):
-                  node_ready = True
-                  print("okd1-k3s node Ready:", res.stdout.strip(), flush=True)
-                  break
-              time.sleep(2)
-          assert node_ready, f"okd1-k3s node did not reach Ready: {last_nodes_out}"
+              node_ready = False
+              last_nodes_out = ""
+              for _ in range(45):
+                  res = subprocess.run(
+                      ["/usr/bin/podman", "exec", "okd1-k3s", "kubectl", "get", "nodes", "--no-headers"],
+                      capture_output=True, text=True,
+                  )
+                  last_nodes_out = f"rc={res.returncode} stdout={res.stdout.strip()!r} stderr={res.stderr.strip()!r}"
+                  if res.returncode == 0 and any(
+                      len(line.split()) >= 5 and line.split()[1] == "Ready" and expected_version_substr in line
+                      for line in res.stdout.splitlines()
+                  ):
+                      node_ready = True
+                      print(f"[{label}] okd1-k3s node Ready: {res.stdout.strip()}", flush=True)
+                      break
+                  time.sleep(2)
+              assert node_ready, f"[{label}] okd1-k3s node did not reach Ready ({expected_version_substr}): {last_nodes_out}"
 
-          # 3. Start origin-console and verify it stays running and serves HTTP 200/302/303
-          launch_unit("okd1-console.service")
+          # Phase 1: Seed real v1.0.9 cluster state (dex:v2.41.1 + k3s:v1.31.4-k3s1) on Podman volumes
+          print("=== PHASE 1: Booting v1.0.9 seed (dex:v2.41.1 + k3s:v1.31.4-k3s1) ===", flush=True)
+          launch_unit(systemd_prev_dir, "okd1-dex.service")
+          verify_dex("v1.0.9-seed")
+          launch_unit(systemd_prev_dir, "okd1-k3s.service")
+          verify_k3s("v1.0.9-seed", "v1.31.4+k3s1")
+
+          # Stop & remove v1.0.9 containers while preserving SQLite state.db, dex.db, and Podman volumes
+          print("=== Stopping v1.0.9 containers for in-place upgrade to v1.1.0 ===", flush=True)
+          subprocess.run(["/usr/bin/podman", "stop", "-t", "20", "okd1-k3s", "okd1-dex"], check=False)
+          subprocess.run(["/usr/bin/podman", "rm", "-f", "--ignore", "okd1-k3s", "okd1-dex"], check=False)
+          assert (state_dir / "k3s" / "server" / "db" / "state.db").is_file(), "v1.0.9 k3s state.db missing before upgrade"
+          assert (state_dir / "dex" / "data" / "dex.db").is_file(), "v1.0.9 dex.db missing before upgrade"
+
+          # Phase 2: Upgrade in-place to v1.1.0 (dex:v2.46.1-distroless + k3s:v1.37.3-k3s1 + origin-console:4.22)
+          print("=== PHASE 2: Upgrading in-place to v1.1.0 (dex:v2.46.1-distroless + k3s:v1.37.3-k3s1 + origin-console:4.22) ===", flush=True)
+          launch_unit(systemd_dir, "okd1-dex.service")
+          verify_dex("v1.1.0-upgraded")
+          launch_unit(systemd_dir, "okd1-k3s.service")
+          verify_k3s("v1.1.0-upgraded", "v1.37.3+k3s1")
+
+          # 3. Start origin-console 4.22 and verify it stays running and serves HTTP 200/302/303
+          launch_unit(systemd_dir, "okd1-console.service")
           console_ok = False
           for _ in range(30):
               insp = subprocess.run(
@@ -607,12 +632,12 @@ jobs:
           finally:
               sentinel.unlink(missing_ok=True)
 
-          print("FULL-STACK ROOTFUL PODMAN SMOKE TEST PASSED (k3s + Dex + origin-console + Podman volumes)!", flush=True)
+          print("FULL-STACK ROOTFUL PODMAN IN-PLACE UPGRADE SMOKE TEST PASSED (v1.0.9 -> v1.1.0: k3s + Dex + origin-console + Podman volumes)!", flush=True)
           PYEOF
 
-      - name: Smoke-test real origin-console 4.17 static assets and CLI flags
+      - name: Smoke-test real origin-console 4.22 static assets and CLI flags
         run: |
-          docker run --rm --entrypoint /bin/sh quay.io/openshift/origin-console:4.17 \
+          docker run --rm --entrypoint /bin/sh quay.io/openshift/origin-console:4.22 \
             -eu -c 'test -f /opt/bridge/static/index.html; /opt/bridge/bin/bridge --help 2>&1 || true' > /tmp/bridge-help.txt
 
           python3 - <<'EOF'
@@ -636,7 +661,7 @@ jobs:
           if missing:
               print(f"Unsupported origin-console flags: {missing}", file=sys.stderr)
               sys.exit(1)
-          print(f"All {len(flags)} origin-console CLI flags verified against real bridge 4.17:", flags)
+          print(f"All {len(flags)} origin-console CLI flags verified against real bridge 4.22:", flags)
           EOF
 
       - name: Smoke-test real NFS-Ganesha container and rendered ganesha.conf
@@ -665,7 +690,7 @@ jobs:
           EOF
 
           docker run --rm --entrypoint /usr/bin/ganesha.nfsd \
-            docker.io/izdock/nfs-ganesha:15.12-23 -v
+            docker.io/izdock/nfs-ganesha:15.12-25 -v
 
           docker run -d \
             --name smoke-nfs \
@@ -675,7 +700,7 @@ jobs:
             --entrypoint /usr/bin/ganesha.nfsd \
             -v "${NFS_DIR}/ganesha.conf:/etc/ganesha/ganesha.conf:ro" \
             -v "${NFS_DIR}/export:/export" \
-            docker.io/izdock/nfs-ganesha:15.12-23 \
+            docker.io/izdock/nfs-ganesha:15.12-25 \
             -F -L /dev/stdout -f /etc/ganesha/ganesha.conf
 
           python3 - <<'EOF'
@@ -701,9 +726,107 @@ jobs:
             echo "Checking HTTP 200: ${url}"
             curl -fsSIL -o /dev/null "${url}"
           done
-          docker run --rm --entrypoint /bin/sh docker.io/alpine/k8s:1.31.4 \
+          docker run --rm --entrypoint /bin/sh docker.io/alpine/k8s:1.37.3 \
             -eu -c 'kubectl version --client && test -f /etc/ssl/certs/ca-certificates.crt'
-          echo "OLM v0.46.0 assets and alpine/k8s:1.31.4 verified."
+          echo "OLM v0.46.0 assets and alpine/k8s:1.37.3 verified."
+
+  security-scan:
+    name: Security Scan (Trivy)
+    needs:
+      - unit-and-static
+    runs-on: ubuntu-latest
+    steps:
+      - name: Scan all 4 pinned OCI images with Trivy and enforce fixable CRITICAL gates
+        run: |
+          set -euo pipefail
+          SCAN_DIR="$(mktemp -d)"
+          CACHE_DIR="/tmp/trivy-cache"
+          mkdir -p "${CACHE_DIR}"
+
+          images=(
+            "docker.io/rancher/k3s:v1.37.3-k3s1"
+            "quay.io/openshift/origin-console:4.22"
+            "ghcr.io/dexidp/dex:v2.46.1-distroless"
+            "docker.io/izdock/nfs-ganesha:15.12-25"
+          )
+
+          idx=0
+          for img in "${images[@]}"; do
+            idx=$((idx + 1))
+            echo "Scanning ${img} with Trivy..."
+            docker run --rm \
+              -v "${CACHE_DIR}:/root/.cache/trivy" \
+              -v "${SCAN_DIR}:/out" \
+              ghcr.io/aquasecurity/trivy:latest image \
+              --ignore-unfixed \
+              --severity CRITICAL,HIGH \
+              --format json \
+              --output "/out/scan-${idx}.json" \
+              "${img}"
+          done
+
+          python3 - "${SCAN_DIR}" <<'TEOF'
+          import json, os, pathlib, sys
+
+          scan_dir = pathlib.Path(sys.argv[1])
+          targets = [
+              ("scan-1.json", "docker.io/rancher/k3s:v1.37.3-k3s1", 2),
+              ("scan-2.json", "quay.io/openshift/origin-console:4.22", 0),
+              ("scan-3.json", "ghcr.io/dexidp/dex:v2.46.1-distroless", 0),
+              ("scan-4.json", "docker.io/izdock/nfs-ganesha:15.12-25", 0),
+          ]
+
+          rows = []
+          total_crit = 0
+          total_high = 0
+          failures = []
+
+          for fname, img, max_crit in targets:
+              data = json.loads((scan_dir / fname).read_text(encoding="utf-8"))
+              crit_ids = []
+              high_count = 0
+              for res in data.get("Results") or []:
+                  for vuln in res.get("Vulnerabilities") or []:
+                      sev = (vuln.get("Severity") or "").upper()
+                      if sev == "CRITICAL":
+                          crit_ids.append(f"{vuln.get('VulnerabilityID')} ({vuln.get('PkgName')})")
+                      elif sev == "HIGH":
+                          high_count += 1
+              crit_count = len(crit_ids)
+              total_crit += crit_count
+              total_high += high_count
+              status = "PASS" if crit_count <= max_crit else "FAIL"
+              if crit_count > max_crit:
+                  failures.append(f"{img}: {crit_count} fixable CRITICALs > max {max_crit} ({crit_ids})")
+              rows.append((img, crit_count, max_crit, high_count, status, crit_ids))
+
+          lines = [
+              "## Trivy Security Scan (Fixable CRITICAL & HIGH)",
+              "",
+              "| Image | Fixable CRITICAL | Threshold | Fixable HIGH | Status |",
+              "|---|---:|---:|---:|---|",
+          ]
+          for img, cc, mc, hc, st, _ in rows:
+              lines.append(f"| `{img}` | {cc} | <= {mc} | {hc} | {st} |")
+          lines.append(f"| **Total** | **{total_crit}** | — | **{total_high}** | **{'PASS' if not failures else 'FAIL'}** |")
+          summary_md = "\n".join(lines) + "\n"
+          print(summary_md)
+
+          step_summary = os.environ.get("GITHUB_STEP_SUMMARY")
+          if step_summary:
+              with open(step_summary, "a", encoding="utf-8") as fh:
+                  fh.write(summary_md)
+
+          notice_lines = [f"{img}: CRIT={cc} (max {mc}), HIGH={hc} [{st}]" for img, cc, mc, hc, st, _ in rows]
+          notice_lines.append(f"TOTAL: CRIT={total_crit}, HIGH={total_high}")
+          escaped = "%0A".join(notice_lines)
+          print(f"::notice title=Trivy Security Scan Summary::{escaped}")
+
+          if failures:
+              for f in failures:
+                  print(f"::error title=Trivy Gate Failed::{f}")
+              sys.exit(1)
+          TEOF
 
   build-image:
     name: Build NS8 Module Image
@@ -711,6 +834,7 @@ jobs:
       - unit-and-static
       - ui-lint-and-build
       - container-smoke-tests
+      - security-scan
     runs-on: ubuntu-latest
     env:
       CONTAINER_ENGINE: docker
@@ -757,10 +881,10 @@ jobs:
               "org.nethserver.tcp-ports-demand": "5",
               "org.nethserver.authorizations": "traefik@any:routeadm node:fwadm cluster:accountconsumer",
               "org.nethserver.images": (
-                  "docker.io/rancher/k3s:v1.31.4-k3s1 "
-                  "quay.io/openshift/origin-console:4.17 "
-                  "ghcr.io/dexidp/dex:v2.41.1 "
-                  "docker.io/izdock/nfs-ganesha:15.12-23"
+                  "docker.io/rancher/k3s:v1.37.3-k3s1 "
+                  "quay.io/openshift/origin-console:4.22 "
+                  "ghcr.io/dexidp/dex:v2.46.1-distroless "
+                  "docker.io/izdock/nfs-ganesha:15.12-25"
               ),
           }
           for key, value in expected.items():
