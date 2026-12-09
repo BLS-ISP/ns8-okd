@@ -1,0 +1,48 @@
+name: Feature Request
+description: Suggest an enhancement or new capability for ns8-okd.
+title: "[Feature]: "
+labels:
+  - enhancement
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Have an idea to make **ns8-okd** even better for NethServer 8 admins? Share it below!
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      description: What workflow or pain point does this feature solve?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: Describe how you envision this working in the NS8 Cockpit UI, actions, or cluster stack.
+    validations:
+      required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Affected area
+      options:
+        - Cockpit UI / Settings / Nodes
+        - Kubernetes / k3s / OLM / Ingress
+        - Auth / Dex / AD & LDAP SSO
+        - Storage / NFS / Backup & Restore
+        - Multi-Node / Traefik / Networking
+        - Documentation / CI / Packaging
+    validations:
+      required: true
+
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional context
+      description: Links, screenshots, or compatibility notes (e.g. Debian 12 / Rocky Linux 9, zero host packages constraint).
+    validations:
+      required: false

@@ -50,7 +50,7 @@ Assume your NS8 Control Plane node is reachable at public/LAN IP `203.0.113.10` 
 
 ## 3. Initial 1-Click Setup (Single-Node)
 
-1. Install the module from the NS8 Software Center by adding the NethForge repository URL `https://bls-isp.github.io/ns8-okd/` (under **Software Center → Settings → Repositories**), or install directly via CLI:
+1. Install the module from the NS8 Software Center by adding the BLS-ISP NethForge repository URL `https://raw.githubusercontent.com/BLS-ISP/ns8-nethforge/repomd/ns8/updates/` (under **Settings → Software repositories**), or install directly via CLI:
    ```bash
    add-module ghcr.io/bls-isp/okd:latest 1
    ```

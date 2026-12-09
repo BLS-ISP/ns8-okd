@@ -1,0 +1,57 @@
+name: Bug Report
+description: Report a bug or unexpected behavior in ns8-okd on NethServer 8.
+title: "[Bug]: "
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for reporting an issue with **ns8-okd**. Please provide enough detail so we can reproduce and fix it quickly.
+
+  - type: input
+    id: module_version
+    attributes:
+      label: ns8-okd Version
+      description: Version shown in NS8 Software Center or OKD About page.
+      placeholder: "e.g. 1.0.9"
+    validations:
+      required: true
+
+  - type: input
+    id: ns8_env
+    attributes:
+      label: NethServer 8 Environment
+      description: NS8 Core version, host OS, and cluster topology (single-node vs multi-node, local vs remote Traefik).
+      placeholder: "e.g. NS8 Core 3.x on Rocky Linux 9, 2-node cluster (traefik1 on node 1, okd1 on node 2)"
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Clear description of the bug and what you expected to happen instead.
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce
+      description: Exact actions or CLI commands to reproduce the issue.
+      placeholder: |
+        1. Install/update okd from BLS-ISP NethForge
+        2. Configure Settings -> ...
+        3. Observe error in task log / pod status
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant logs / diagnostics
+      description: "Paste sanitized logs (redact any passwords or tokens!). Helpful commands: `journalctl -u okd1-k3s -u okd1-dex -u okd1-console -n 50` and `podman exec okd1-k3s kubectl get pods -A`."
+      render: shell
+    validations:
+      required: false

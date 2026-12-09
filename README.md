@@ -1,6 +1,7 @@
 # ns8-okd
 
 [![Build and Test](https://github.com/BLS-ISP/ns8-okd/actions/workflows/build-and-test.yml/badge.svg)](https://github.com/BLS-ISP/ns8-okd/actions/workflows/build-and-test.yml)
+[![NS8 Apps Catalog](https://img.shields.io/badge/NS8%20Apps-OKD-0f62fe)](https://nethserver.github.io/ns8-apps/#/app/okd)
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/License-GPL--3.0--or--later-blue.svg)](LICENSE)
 
 **`ns8-okd`** is a community / NethForge module for **NethServer 8 (NS8)** that deploys a lightweight, 100% containerized Kubernetes platform with the official **OKD Web Console (`origin-console`)**, **Operator Lifecycle Manager (OLM / OperatorHub)**, **Helm** support, **Dex OIDC SSO** (local admin + optional NS8 Samba AD / OpenLDAP), and optional **ReadWriteMany NFS storage** — with **zero host OS package installations** on Debian 12 and Rocky Linux 9.
@@ -82,12 +83,14 @@ Internet / LAN (80 / 443)
   - `A` / `AAAA` record for your Console host (e.g. `okd.example.com`)
   - Wildcard `A` / `AAAA` (or `CNAME`) record for apps (e.g. `*.apps.okd.example.com`)
 
-### Install via NS8 Software Center (NethForge Repository)
+### Install via NS8 Software Center (BLS-ISP NethForge Repository)
 
-1. In **Cluster Admin → Software Center → Settings → Repositories**, click **Add repository**:
-   - **Name:** `bls-isp-okd`
-   - **URL:** `https://bls-isp.github.io/ns8-okd/`
+1. In **Cluster Admin → Settings → Software repositories**, click **Add repository**:
+   - **Name:** `bls-isp`
+   - **URL:** `https://raw.githubusercontent.com/BLS-ISP/ns8-nethforge/repomd/ns8/updates/`
 2. Return to **Software Center**, search for **OKD**, and click **Install**.
+
+*(Browse `ns8-okd` in the [NethServer 8 Apps Catalog](https://nethserver.github.io/ns8-apps/#/app/okd).)*
 
 ### Install via CLI
 
@@ -142,6 +145,7 @@ robot \
 ## Documentation & Specifications
 
 - **[Administrator & User Guide](docs/user-guide.md)** — DNS, Wildcard TLS, Multi-Node Workers, LDAP/AD SSO, Shared NFS Storage, `kubeconfig`, Backup & Restore
+- **[Changelog](CHANGELOG.md)** & **[Security Policy](SECURITY.md)**
 - **[Technical Specification](SPEC.md)** — Architecture, OCI labels, NS8 Action API contracts, and security boundaries
 - **[Statement of Intent](docs/intent/ns8-okd.md)** — Goals, constraints, and v1 scope
 - **[Implementation Plan](tasks/plan.md)** & **[Checklist](tasks/todo.md)**

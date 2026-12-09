@@ -771,6 +771,13 @@ jobs:
           print("All NS8 and OCI labels verified successfully.")
           EOF
 
+          cid="$(docker create "${IMAGE_NAME}")"
+          cleanup_cid() { docker rm -f "${cid}" >/dev/null 2>&1 || true; rm -f /tmp/image-files.txt; }
+          trap cleanup_cid EXIT
+          docker export "${cid}" | tar -t > /tmp/image-files.txt
+          grep -qx 'ui/img/module_default_logo.png' /tmp/image-files.txt
+          echo "Verified /ui/img/module_default_logo.png is bundled in module image."
+
       - name: Log in to GitHub Container Registry
         if: github.event_name != 'pull_request'
         uses: docker/login-action@v3

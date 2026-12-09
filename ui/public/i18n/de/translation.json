@@ -209,6 +209,7 @@
   },
   "about": {
     "title": "Über",
+    "version": "Version",
     "source_image": "Container-Image",
     "license": "Lizenz",
     "authors": "Autoren",
